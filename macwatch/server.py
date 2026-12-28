@@ -43,6 +43,16 @@ def todo(f):
         return ["Close the apps and tabs you have open on that device. Which of them it was is not certain, because this was seen on its way through your Mac.", "Installed something new lately? Delete it.", "If you typed a password there, change it from another device."]
     if f["kind"] == "malware-phone":
         return [f"Close {app} on that device. If it is a browser, close the tab and do not open anything it downloaded.", f"Not an app you know? Delete it from that device.", "If you typed a password there, change it from another device."]
+    if f["kind"] == "patch" and f["level"] == "danger":
+        return [f"Do not run anything from {app} until it is gone.", f"Remove {f['value']}, or press Update in the Updates tab if a clean version is offered.", "It may have read your passwords and keys. Change the important ones from another device."]
+    if f["kind"] == "patch":
+        return ["Open the Updates tab and press Update next to it.", "Need the old version for something? Then mark it as expected."]
+    if f["kind"] == "backup":
+        return ["Connect an external disk and choose it in System Settings, General, Time Machine.", "A disk about twice the size of what you want to keep is enough.", "Do you back up another way? Then mark it as expected and it stays quiet."]
+    if f["kind"] == "upload":
+        return [f"Did you just send, back up or sync something with {app}? Then mark it as expected.", f"Not you? Quit {app}, and look under Apps where the data went.", "If you cannot explain it, deny the app in Little Snitch until you know."]
+    if f["kind"] == "keys":
+        return ["Is it for shortcuts, typing help or remote control, and did you install it? Then mark it as expected.", f"Not you? Quit {app} and remove it under Input Monitoring and Accessibility in System Settings, Privacy & Security.", "Then change the passwords you typed since it appeared, from another device."]
     if f["kind"] == "malware":
         return [f"Quit {app} now. If it will not quit, use Force Quit or turn off Wi-Fi.",
                 f"Not something you installed? Move {app} to the Bin and check System Settings, General, Login Items for anything you do not know.",
@@ -105,6 +115,7 @@ def health(e, now):
     old = [f["name"] for f in e.feeds.status if f["sure"] and now - (f["updated"] or 0) > 3 * 86400]
     if getattr(e, "access", None) and e.access.permissions is None: out.append("New app permissions go unseen. Turn on Mac Watch in System Settings, Privacy & Security, Full Disk Access")
     if e.knock_fails >= 3: out.append("KnockKnock's daily scan keeps failing, so rare kinds of startup items go unseen. Open KnockKnock once to see why")
+    if getattr(e, "updates", None) and e.updates.late(): out.append("Updates and security holes have not been checked for three weeks. The reason is in the Updates tab")
     if old: out.append(f"Malware list out of date: {', '.join(old)}")
     return out
 
@@ -253,6 +264,8 @@ def api(e, path, qs):
     if path == "/api/explain":
         w = subject(e, (qs.get("app") or [""])[0], (qs.get("org") or [""])[0], (qs.get("finding") or [""])[0])
         return explain.view(e, *w) if w else None
+    if path == "/api/updates":
+        return e.updates.view()
     if path == "/api/lists":
         return dict(feeds=e.feeds.status, checked=s.q("SELECT COUNT(*) n FROM remotes")[0]["n"],
                     hits=s.q("SELECT COUNT(*) n FROM findings WHERE kind='malware'")[0]["n"])
@@ -457,6 +470,7 @@ def serve(e, hub, port, key=None, who=caller):
                 if self.path == "/api/explain":
                     w = subject(e, b.get("app", ""), b.get("org", ""), b.get("finding", ""))
                     return self.send(200, explain.ask(e, *w)) if w else self.send(400, {"error": "bad request"})
+                if self.path == "/api/update": return self.send(200, {"ok": True}) if e.updates.click(str(b["what"]), str(b.get("name", ""))) else self.send(400, {"error": "bad request"})
                 if self.path == "/api/exit": return self.send(200, offer_exit(b.get("on") is True))
                 if self.path == "/api/finding" and b["status"] in ("open", "normal", "done"):
                     e.answer(int(b["id"]), b["status"])

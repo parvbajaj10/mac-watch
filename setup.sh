@@ -1,5 +1,5 @@
 #!/bin/sh
-# First run, and once a month after that: downloads the offline location list (about 92 MB) and prepares it.
+# First run: downloads the offline location list (about 92 MB) and prepares it. The app renews it each month.
 # Needs no administrator. Nothing is installed outside this folder.
 set -eu; cd "$(dirname "$0")"
 [ "$(uname)" = Darwin ] || { echo "Mac Watcher needs macOS."; exit 1; }

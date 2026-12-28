@@ -1,6 +1,6 @@
 """Offline IP lookup. Build once from the DB-IP Lite CSVs, then every lookup is a
 binary search in a memory-mapped file: nothing is ever sent to a location service."""
-import csv, gzip, ipaddress, json, math, mmap, os, socket, struct, sys
+import csv, gzip, ipaddress, json, math, mmap, os, shutil, socket, struct, sys
 from array import array
 from bisect import bisect_right
 
@@ -65,13 +65,13 @@ def _build(src, name, row_value):
     print(f"{name}: {len(s4):,} v4 and {len(s6):,} v6 ranges, {len(values):,} values, {gaps:,} holes, {odd} sub-/64")
 
 
-def build_city():
-    _build(os.path.join(DATA, "raw", "city.csv.gz"), "city",
+def build_city(new=False):
+    _build(os.path.join(DATA, "raw", "city.part" if new else "city.csv.gz"), "city",
            lambda r: (r[3], r[4], r[5], float(r[6] or 0), float(r[7] or 0)))
 
 
-def build_asn():
-    _build(os.path.join(DATA, "raw", "asn.csv.gz"), "asn", lambda r: (int(r[2]), r[3]))
+def build_asn(new=False):
+    _build(os.path.join(DATA, "raw", "asn.part" if new else "asn.csv.gz"), "asn", lambda r: (int(r[2]), r[3]))
 
 
 class _Table:
@@ -212,11 +212,20 @@ def build_countries():
     print("countries on the map:", len(set(out)))
 
 
-if __name__ == "__main__":
-    from multiprocessing import Process
-    redraw = os.path.exists(os.path.join(DATA, "raw", "land-110m.json"))      # the map outline comes with the code and hardly ever changes
-    jobs = [Process(target=f) for f in ([build_land] if redraw else []) + [build_asn, build_city]]
+def build(new=False):
+    """new: from the .part files just downloaded. Everything is written next to the old files and swapped at the end, because the running app is reading those."""
+    global GEO
+    from multiprocessing import get_context
+    final, raw = GEO, os.path.join(DATA, "raw"); GEO = final + ".new"; shutil.rmtree(GEO, ignore_errors=True); os.makedirs(GEO)
+    redraw = not new and os.path.exists(os.path.join(raw, "land-110m.json"))      # the map outline comes with the code and hardly ever changes
+    jobs = [get_context("fork").Process(target=f, args=a) for f, a in ([(build_land, ())] if redraw else []) + [(build_asn, (new,)), (build_city, (new,))]]
     [j.start() for j in jobs]; [j.join() for j in jobs]
-    if any(j.exitcode for j in jobs):
-        sys.exit(1)
+    if any(j.exitcode for j in jobs): sys.exit(1)
     if redraw: build_countries()
+    os.makedirs(final, exist_ok=True)
+    for f in os.listdir(GEO): os.replace(os.path.join(GEO, f), os.path.join(final, f))
+    os.rmdir(GEO); GEO = final
+    for n in ("asn", "city") if new else (): os.replace(os.path.join(raw, n + ".part"), os.path.join(raw, n + ".csv.gz"))
+
+
+if __name__ == "__main__": build("new" in sys.argv[1:])

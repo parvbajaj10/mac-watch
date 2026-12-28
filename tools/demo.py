@@ -10,6 +10,7 @@ from macwatch.feeds import Feeds, FEEDS
 from macwatch.geo import Geo
 from macwatch.server import Hub, serve, ticket, secret
 from macwatch.store import Store
+from macwatch.updates import Updates
 
 PORT, NOW, rnd = 8790, int(time.time()), random.Random(4)
 nobody = lambda path: ("", "", "ok"); engine.signer = nobody; server.signer = nobody; server.about = lambda *a: ""       # no look at the programs really installed here
@@ -35,10 +36,15 @@ class Quiet:
 def main():
     hub = Hub(); feeds = Feeds(); feeds.status = [dict(name=f["name"], what=f["what"], sure=f.get("sure", True), n=n, updated=NOW - 1800, error=None, kind=f["kind"], url=f["url"]) for f, n in zip(FEEDS, (4, 1540, 62, 610, 380))]
     e = Engine(Store(), Geo(), feeds, hub.publish); e.set_home(51.51, -0.13, "London"); e.s.set("started", NOW - 9 * 86400); e.s.set("learn_until", NOW)
-    e.devices = Quiet(view=lambda *a: [dict(name="Mac", on=True)]); e.live = Quiet(view=lambda *a: None); e.away = Quiet(view=lambda *a: []); e.wifi = Quiet(); e.guard = Quiet()
+    e.devices = Quiet(view=lambda *a: [dict(name="Mac", on=True)]); e.live = Quiet(view=lambda *a: None); e.away = Quiet(view=lambda *a: []); e.wifi = Quiet(); e.guard = Quiet(); e.extra = Quiet(typing=["Window Snapper"], backup=dict(name="Backup", ok=True, text="Time Machine is on, to Vault. The last one finished today"))
+    hole = lambda name, have, to, n, worst, hot=(): dict(name=name, have=have, to=to, n=n, worst=worst, left=0, exploited=list(hot), evil=False); old = lambda name, have, new, **k: dict(name=name, have=have, new=new, since=0, **k)
+    e.updates = Updates(e); e.updates.click = lambda *a: True; e.updates.state = dict(light_at=NOW - 5400, deep_at=NOW - 2 * 86400, holes={"imagetool": dict(n=3, worst=9.5, exploited=["CVE-0000-0001"]), "webfetch": dict(n=1, worst=5, exploited=[])},
+        apps=[old("Fast Browser", "128.0", "146.0", web=True, token="fast", path="/x", brew=True), old("Photo Editor", "4.1", "4.6", web=False, token="photo", path="/x", brew=False), old("Team Chat", "9.0", "9.2", web=False, token="chat", path="/x", brew=False)],
+        brew=[old("imagetool", "2.1", "2.3"), old("webfetch", "8.1", "8.4"), old("jsonview", "1.6", "1.8"), dict(old("videotool", "7.0", "7.1"), since=NOW - 3600)],
+        packages=dict(checked=412, places=[dict(kind="python", name="scripts", path="/x", holes=[hole("picturelib", "9.3.0", "10.0.1", 4, 8.8, ["CVE-0000-0002"]), hole("webclient", "2.25.0", "2.32.4", 2, 6.1)]), dict(kind="project", name="my-website", path="/x", holes=[hole("parser", "7.3.0", "8.1.1", 1, 8.7)])]))
     ago = lambda days: NOW - int(days * 86400)
     perm = lambda *p: [dict(app=a, since=ago(d)) for a, d in p]
-    e.access = Quiet(permissions=dict(Camera=[]), view=lambda: dict(powers=[dict(name="Reader View", can="Read and change every page")], protections=[dict(name=n, ok=ok, text=t) for n, ok, t in (("System Integrity Protection", True, "On"), ("FileVault", True, "On"), ("Firewall", True, "On"), ("Automatic security updates", True, "On"))],
+    e.access = Quiet(permissions=dict(Camera=[]), view=lambda: dict(typing=e.extra.typing, backup=e.extra.backup, powers=[dict(name="Reader View", can="Read and change every page")], protections=[dict(name=n, ok=ok, text=t) for n, ok, t in (("System Integrity Protection", True, "On"), ("FileVault", True, "On"), ("Firewall", True, "On"), ("Automatic security updates", True, "On"))],
         trusted=[dict(name="Browser extension", items=["Reader View (Safari)"])], knock=dict(n=212, unsigned=[], at=NOW - 7200, failed=False, here=True), santa=dict(here=False, programs=[]), incoming=[], now=[], recent=[dict(kind="camera", app="Team Chat", detail="", n=4, last=NOW - 5000, secs=5400), dict(kind="microphone", app="Team Chat", detail="", n=6, last=NOW - 5000, secs=6100)],
         doors=[], firewall=True, permissions={"Camera": perm(("Team Chat", 90)), "Microphone": perm(("Team Chat", 90), ("Voice Memos", 200)), "Screen recording": perm(("Team Chat", 40)), "Control this Mac": [], "Read all files": perm(("Backup", 300))}, openers=[], wifi=dict(ok=True, text="WPA3. Well protected")))
     e.check.lines = lambda: []; e.alerts = True; e.alerts_at = NOW + 10 ** 8

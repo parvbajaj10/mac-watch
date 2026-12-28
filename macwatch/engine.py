@@ -18,7 +18,7 @@ GENERAL = {"Safari", "Google Chrome", "Firefox", "Arc", "Brave Browser", "Micros
 
 
 # Each of these is an event of its own. "Expected" covers the time it happened, not the next time.
-ONCE = {"protection", "permission", "startup", "trust", "maker", "router", "blind", "door", "power", "device"}
+ONCE = {"protection", "permission", "startup", "trust", "maker", "router", "blind", "door", "power", "device", "upload"}
 TOOLBOX = ("/opt/homebrew/", "/usr/local/", os.path.expanduser("~/.nvm/"))       # second copies of curl, git or python here are normal for a developer
 REMOTE_TOOLS = {"Jump Desktop Connect", "AnyDesk", "TeamViewer", "TeamViewer Host", "RustDesk", "Splashtop Streamer", "ChromeRemoteDesktopHost"}
 
@@ -87,6 +87,17 @@ class Engine:
             self.cache.clear()
             for r in self.s.q("SELECT remote, lat, lon, rtt FROM remotes WHERE rtt IS NOT NULL AND lat IS NOT NULL"):
                 self.s.x("UPDATE remotes SET near=? WHERE remote=?", int(self._too_fast(r["lat"], r["lon"], r["rtt"])), r["remote"])
+
+    def moved(self, geo):
+        """A new list of locations. Known addresses are looked up again, and a place that only moved on the list is not a first contact."""
+        with self.lock:
+            self.geo = geo; self.cache.clear()
+            def work():
+                for r in self.s.q("SELECT remote, ip, rtt FROM remotes WHERE ip<>''"):
+                    g = geo.lookup(r["ip"]); near = int(bool(r["rtt"] and g["lat"] is not None and self._too_fast(g["lat"], g["lon"], r["rtt"])))
+                    self.s.x("UPDATE remotes SET cc=?, region=?, city=?, lat=?, lon=?, asn=?, org=?, near=? WHERE remote=?", g["cc"], g["region"], g["city"], g["lat"], g["lon"], g["asn"], g["org"], near, r["remote"])
+                for kind, col in (("company", "org"), ("country", "cc")): self.s.x(f"INSERT OR IGNORE INTO seen SELECT f.app, ?, r.{col}, MIN(f.minute) FROM flows f JOIN remotes r USING(remote) WHERE r.{col}<>'' AND (?='company' OR NOT r.near) GROUP BY 1, 3", kind, kind)
+            self.s.tx(work)
 
     def _too_fast(self, lat, lon, rtt):
         d = G.km(self.home["lat"], self.home["lon"], lat, lon)
@@ -359,7 +370,7 @@ class Engine:
             new = [f for f in self.s.q("SELECT id, kind, level, app, why FROM findings WHERE notified=0 AND status='open' ORDER BY id") if f["id"] not in self.sending]
             for f in [f for f in new if f["level"] == "danger"][:3]:
                 out.append(dict(title={"remote": "Someone connected to this Mac", "startup": "An unsigned program will start by itself", "maker": "An app lost its developer signature", "protection": "A Mac protection was turned off", "blind": "Mac Watcher cannot see everything",
-                                       "door": "An unsigned program opened this Mac to others", "wifi": "Your Wi-Fi is less protected than before"}.get(f["kind"]) or f"{f['app']} contacted known malware", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
+                                       "door": "An unsigned program opened this Mac to others", "wifi": "Your Wi-Fi is less protected than before", "patch": "A malicious package is on this Mac", "keys": "An unsigned program can read what you type"}.get(f["kind"]) or f"{f['app']} contacted known malware", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
             for f in [f for f in new if f["kind"] == "wifi" and f["level"] != "danger"]:       # only useful while you are still on it
                 out.append(dict(title="This Wi-Fi is not safe", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
             rest = [f for f in new if f["level"] != "danger" and f["kind"] != "wifi"]

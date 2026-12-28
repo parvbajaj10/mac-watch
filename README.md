@@ -2,13 +2,15 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**See where your Mac talks to, live on a globe, and get told when something new or dangerous happens.** Every app's traffic, first contacts, known malware sites, new startup items, new permissions, camera and microphone use. It runs on your Mac only: no account, no cloud, no telemetry. It uses Python's standard library, SQLite and a hand-written WebGL2 globe, with no packages to install.
+**See where your Mac talks to, live on a globe, and get told when something new or dangerous happens.** Every app's traffic, first contacts, known malware sites, new startup items, new permissions, camera and microphone use, and out of date software with known security holes. It runs on your Mac only: no account, no cloud, no telemetry. It uses Python's standard library, SQLite and a hand-written WebGL2 globe, with no packages to install.
 
 ![The live globe](docs/globe.jpg)
 
 | What to do about each finding | On your iPhone |
 |---|---|
 | ![The review tab](docs/review.jpg) | <img src="docs/iphone.jpg" alt="The page on an iPhone" width="240"> |
+
+![Updates and known security holes](docs/updates.jpg)
 
 All pictures show invented data, from `tools/demo.py`.
 
@@ -39,6 +41,8 @@ Keys: `f` full screen, `r` replay the day, `b` board. Drag to spin, scroll to zo
 | [Micro Snitch](https://www.obdev.at/products/microsnitch/) | Also a camera or microphone that switches on without a named app |
 | [Santa](https://northpole.dev) | Also programs without a known developer that ran, online or not |
 | [KnockKnock](https://objective-see.org/products/knockknock.html) | Also rare kinds of startup items |
+| [Homebrew](https://brew.sh) | Also a list of outdated tools and their known security holes, with Update buttons |
+| [OSV-Scanner](https://github.com/google/osv-scanner) | Also known holes in your Python and Node packages |
 | [Tailscale](https://tailscale.com) | The page on your iPhone and iPad, and their traffic while you watch |
 | [Claude Code](https://claude.com/claude-code) | The optional "Ask Claude" button |
 
@@ -125,7 +129,19 @@ Each of your Tailscale devices is a light on the outer ring. Grey and still mean
 - **Browser extensions:** you are told when one can do more than before (Chrome, Arc, Brave, Edge, Comet, Atlas, Firefox). Safari does not record this.
 - **Wi-Fi:** you are told at once when you join a network that is open or uses outdated protection, and urgently when a network you know is suddenly less protected. macOS hides network names, so a network is known by its router. A copy of your network with another router looks like a new network.
 
+## Updates and security holes
+The Updates tab shows what is out of date on this Mac and which of it has known security holes: apps, Homebrew, Python environments, global Node tools, and the lock files of projects on your own GitHub accounts.
+
+- New versions are looked up every day, holes every week. Nothing is installed until you press Update. Only your own projects never get a button, because an update can break code.
+- You get an alert only for a hole that is used in real attacks (CISA's list) and has a fix, and at once for a package that is malware itself. The rest is a sorted list.
+- A version that is less than three days old waits, in case it was tampered with. A fix for a hole under attack does not wait.
+- If a Python update breaks another package, the old version is put back. Apps from Homebrew are updated in a Terminal window, because some ask for your password. Other apps update themselves; nothing is replaced for you.
+- Python, Node and projects need [OSV-Scanner](https://github.com/google/osv-scanner): `brew install osv-scanner`. It sends names and versions of public packages to osv.dev, nothing else. Desktop, Documents and Downloads are not searched, because macOS would ask for permission.
+
 ## Extra checks
+- No Time Machine backup, or none for ten days. Another way of backing up? Mark it as expected.
+- An app that sends over 25 MB in a day and three times its busiest day of the last two weeks. Browsers and developer tools are left out, and so is your home network. It needs a week of history first.
+- A new program that reads your key presses. The list of all of them is under Access. For the first three days only unsigned ones are reported.
 - While you were away: what was sent, who connected and what was used, after 30 minutes without a key press or mouse move.
 - An app whose developer changes or disappears. Must be seen twice, so an update in progress does not count.
 - A router replaced by another device in the middle of a connection.
@@ -140,10 +156,10 @@ Never use `sfltool dumpbtm` here: it makes macOS ask for an administrator.
 
 ## Upkeep
 - Tests, after `./setup.sh`: `/usr/bin/python3 -W ignore -m unittest tests.test_all`
-- Refresh the location list each month: `./setup.sh`, then restart
+- The location list renews itself each month (about 92 MB). `./setup.sh` does it by hand
 - Rebuild the companion app: `./helper/build.sh`
 - `data/` holds your traffic history. It is private to your account and git ignores it. After 90 days everything about where and when is deleted and overwritten. The names of your programs and their developers stay, so that known ones are still known.
 
 ## Credits and licence
 
-The code is under the [MIT licence](LICENSE). IP geolocation by [DB-IP](https://db-ip.com), CC BY 4.0. Land outline from Natural Earth. Malware lists: abuse.ch (Feodo Tracker, URLhaus), The Spamhaus Project, C2IntelFeeds. They are downloaded by your Mac and are not part of this repository. Little Snitch, Micro Snitch, Santa, KnockKnock and Tailscale belong to their makers, who have nothing to do with this project.
+The code is under the [MIT licence](LICENSE). IP geolocation by [DB-IP](https://db-ip.com), CC BY 4.0. Land outline from Natural Earth. Malware lists: abuse.ch (Feodo Tracker, URLhaus), The Spamhaus Project, C2IntelFeeds. Known security holes: OSV.dev, Homebrew and CISA's Known Exploited Vulnerabilities. They are downloaded by your Mac and are not part of this repository. Little Snitch, Micro Snitch, Santa, KnockKnock and Tailscale belong to their makers, who have nothing to do with this project.
