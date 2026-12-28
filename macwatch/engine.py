@@ -1,0 +1,396 @@
+"""Takes samples from the sources, places them on the map, stores them and runs the watches."""
+import ipaddress, os, threading, time
+from collections import OrderedDict
+from . import geo as G
+from .check import Check
+from .sources import public
+from .apps import Known, Procs, app_name, bundle_name, is_browser, signer
+from .sources import missed
+
+LEARN = 24 * 3600        # first day: write down what is normal, raise nothing except malware
+APP_SETTLE = 3600        # a new app raises one finding, not one for every address in its first hour
+# These talk to whatever you open or type, so a new company there means nothing by itself.
+GENERAL = {"Safari", "Google Chrome", "Firefox", "Arc", "Brave Browser", "Microsoft Edge", "Orion", "Opera", "Vivaldi",
+           "Tor Browser", "tor", "WebKit", "curl", "wget", "node", "Python", "python3", "python3.13", "python3.9", "git",
+           "git-remote-http", "git-remote-https", "ssh", "Burp Suite Professional", "Burp Suite Community Edition",
+           "Proxyman", "Wireshark", "nmap", "DNS lookups", "macOS downloads", "Certificate checks", "com.docker.backend",
+           "Docker", "openvpn", "Tunnelblick", "tailscaled", "Tailscale", "nessusd"}
+
+
+# Each of these is an event of its own. "Expected" covers the time it happened, not the next time.
+ONCE = {"protection", "permission", "startup", "trust", "maker", "router", "blind", "door", "power", "device"}
+TOOLBOX = ("/opt/homebrew/", "/usr/local/", os.path.expanduser("~/.nvm/"))       # second copies of curl, git or python here are normal for a developer
+REMOTE_TOOLS = {"Jump Desktop Connect", "AnyDesk", "TeamViewer", "TeamViewer Host", "RustDesk", "Splashtop Streamer", "ChromeRemoteDesktopHost"}
+
+
+def own_device(who):
+    """An address inside Tailscale belongs to one device for good. Any other address, or a company, can be somebody else tomorrow."""
+    try: a = ipaddress.ip_address(who)
+    except ValueError: return False
+    return a in ipaddress.ip_network("100.64.0.0/10" if a.version == 4 else "fd7a:115c:a1e0::/48")
+
+
+def expected(kind, value):
+    """What pressing Expected does, in words."""
+    if kind in ONCE: return "This one was fine. The next one is shown again"
+    if kind == "remote": return "Stay quiet about this device from now on" if own_device(value) else "Stay quiet about this visitor for 12 hours"
+    return "Stay quiet about this from now on"
+
+
+def regular(times):
+    """The gap in seconds if these contacts keep to a timer, else 0. People and websites are never this even."""
+    t = [b for a, b in zip([None] + times, times) if a is None or b - a > 20]
+    gaps = sorted(b - a for a, b in zip(t, t[1:]))
+    if len(gaps) < 12: return 0
+    mid = gaps[len(gaps) // 2]
+    return mid if sum(abs(g - mid) <= max(5, mid * .15) for g in gaps) >= .85 * len(gaps) else 0
+
+
+class Engine:
+    def __init__(self, store, geo, feeds, publish=lambda m: None, now=time.time, live=True):
+        self.s, self.geo, self.feeds, self.publish, self.now = store, geo, feeds, publish, now
+        self.procs, self.known, self.where = Procs(), Known(store), {}
+        self.lock = threading.RLock()
+        self.cache = OrderedDict()
+        self.snitch_at, self.began = 0, time.time()
+        self.check, self.held = Check(self), []
+        self.last = {}
+        if not self.s.get("started"):
+            self.s.set("started", int(now())); self.s.set("learn_until", int(now()) + LEARN)
+        self.burst, self.waiting, self.sending = {}, {}, set()
+        self.home = self.s.get("home") or self._guess_home()
+        self.knock_fails = 0
+        if live: self.s.x("UPDATE uses SET end=start WHERE end IS NULL")      # left open by the last run: real length unknown
+
+    # ---- home ----
+    def _guess_home(self):
+        tz = os.path.realpath("/etc/localtime").split("zoneinfo/")[-1]
+        z = G.zone_coords(tz)
+        if not z:
+            return dict(lat=0, lon=0, label="Set your city", approx=True)
+        return dict(lat=z[1], lon=z[2], label="Location not set", approx=True)
+
+    def follow(self, lat, lon, label):
+        """The location helper reported where the Mac is. A city picked by hand wins until it is cleared."""
+        if self.home.get("fixed"):
+            return
+        if self.home["approx"] or label != self.home["label"] or G.km(lat, lon, self.home["lat"], self.home["lon"]) > 3:
+            self.set_home(lat, lon, label, fixed=False)
+
+    def set_home(self, lat, lon, label, fixed=True):
+        with self.lock:
+            old = self.home
+            self.home = dict(lat=float(lat), lon=float(lon), label=str(label)[:60], approx=False, fixed=fixed)
+            if not old["approx"] and G.km(old["lat"], old["lon"], self.home["lat"], self.home["lon"]) > 150:
+                self.s.x("UPDATE remotes SET rtt=NULL")      # reply times measured somewhere else prove nothing here
+            self.s.set("home", self.home)
+            self.cache.clear()
+            for r in self.s.q("SELECT remote, lat, lon, rtt FROM remotes WHERE rtt IS NOT NULL AND lat IS NOT NULL"):
+                self.s.x("UPDATE remotes SET near=? WHERE remote=?", int(self._too_fast(r["lat"], r["lon"], r["rtt"])), r["remote"])
+
+    def _too_fast(self, lat, lon, rtt):
+        d = G.km(self.home["lat"], self.home["lon"], lat, lon)
+        return not G.possible(d, rtt, 2500 if self.home["approx"] else 300)
+
+    # ---- places ----
+    def remote(self, row):
+        key = row["ip"] or row["host"]
+        r = self.cache.get(key)
+        if r is None:
+            got = self.s.q("SELECT * FROM remotes WHERE remote=?", key)
+            if got:
+                r = got[0]
+            else:
+                r = dict(remote=key, ip=row["ip"], host=row.get("host", ""), rtt=None, near=0, bad=None,
+                         cc="", region="", city="", lat=None, lon=None, asn=0, org="")
+                if row["ip"]:
+                    r.update(self.geo.lookup(row["ip"]))
+                self.s.x("""INSERT INTO remotes(remote,ip,host,cc,region,city,lat,lon,asn,org) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                         key, r["ip"], r["host"], r["cc"], r["region"], r["city"], r["lat"], r["lon"], r["asn"], r["org"])
+            self.cache[key] = r
+            if len(self.cache) > 5000:
+                self.cache.popitem(last=False)
+        if row.get("host") and row["host"] != r["host"]:
+            r["host"] = row["host"]; self.s.x("UPDATE remotes SET host=? WHERE remote=?", r["host"], key)
+        rtt = row.get("rtt")
+        if rtt and (r["rtt"] is None or rtt < r["rtt"]):
+            r["rtt"] = rtt
+            if r["lat"] is not None:
+                r["near"] = int(self._too_fast(r["lat"], r["lon"], rtt))
+            self.s.x("UPDATE remotes SET rtt=?, near=? WHERE remote=?", rtt, r["near"], key)
+        return r
+
+    # ---- samples ----
+    def nettop_sample(self, rows):
+        # Little Snitch counts the same bytes, so when it is live nettop only adds timing.
+        # Until it is clear that Little Snitch went silent the rows wait here, so the first minute of silence is not lost.
+        self.check.beat("nettop")
+        for r in rows:
+            name, r["path"] = self.procs.app(r["pid"], r["short"]); r["app"] = self.known.name(r["path"], name); signer(r["path"])      # checked here, because it can take seconds and nothing may wait for it later
+            self.check.missed += r["bin"] + r["bout"]
+        if self.snitch_at and self.check.quiet("snitch") < 60 and "snitch" not in self.check.now:
+            with self.lock:
+                for r in rows: self.remote(r)
+                if rows: self.held.append((int(self.now()), [dict(r) for r in rows]))
+        else:
+            self.release(); self.sample(rows)
+
+    def release(self):
+        """Counts what nettop saw while Little Snitch said nothing."""
+        with self.lock: held, self.held = self.held, []
+        for ts, rows in held: self.sample(rows, ts)
+
+    def snitch_sample(self, rows, fresh=False, upto=None):
+        """Called when Little Snitch wrote something. fresh: it just began a new file and was not recording for a few seconds. upto: the time of the last line in the old one."""
+        if not self.snitch_at: self.s.set("snitch_seen", True)
+        self.snitch_at = time.time()
+        if fresh: self.release()
+        else:
+            with self.lock: self.held = [h for h in self.held if upto and h[0] > upto]
+        missed, back = self.check.missed, self.check.quiet("snitch") > 60; self.check.beat("snitch")
+        if rows or back: self.check.beat("rows")
+        else: self.check.missed = missed
+        for r in rows:
+            r["app"] = self.known.name(r["path"]); signer(r.get("tool") or r["path"])
+        self.incoming([r for r in rows if r.get("incoming")], int(self.now()))
+        self.sample([r for r in rows if not r.get("incoming")])
+
+    def catch_up(self, alive, until, look=missed):
+        """Adds what Little Snitch logged while Mac Watcher was not running. alive is noted every 30 seconds, so half a minute may be lost, but nothing counts twice."""
+        if not alive or alive + 30 >= until: return 0
+        n = 0
+        for ts, rows in look(alive + 30, until):
+            for r in rows: r["app"] = self.known.name(r["path"]); signer(r.get("tool") or r["path"])
+            self.incoming([r for r in rows if r.get("incoming")], ts); self.sample([r for r in rows if not r.get("incoming")], ts); n += len(rows)
+        return n
+
+    def incoming(self, rows, ts, live=True):
+        with self.lock:
+            for r in rows:
+                self.s.x("""INSERT INTO incoming VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET n=n+excluded.n, last=MAX(last,excluded.last), first=MIN(first,excluded.first),
+                    host=CASE WHEN excluded.host<>'' THEN excluded.host ELSE host END""", r["app"], r["ip"], r["host"], r["port"], r["conns"], ts, ts)
+                if live and public(r["ip"]):
+                    self.finding(ts, "incoming", "look", r["app"], r["ip"], "", f"{r['ip']}, from the internet and not your own network, connected to {r['app']} on this Mac")
+
+    def tool(self, g, rem, ts):
+        """A program run by another app, like a script in Terminal. Little Snitch's own view files it under the app and it goes unseen."""
+        path, name = g["tool"], app_name(g["tool"])
+        new = not self.s.q("SELECT 1 FROM tools WHERE path=? LIMIT 1", path)
+        self.s.x("INSERT INTO tools VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET last=MAX(last,excluded.last), first=MIN(first,excluded.first)", g["app"], name, path, rem["remote"], ts, ts)
+        if new and ts >= self.s.get("learn_until", 0) and signer(path)[0] == "none":
+            self.finding(ts, "tool", "look", name, path, rem["remote"], f"{name}, a program without a known developer, went online for the first time. {g['app']} started it")
+
+    def beat(self, g, rem, ts):
+        """Malware often reports to its owner on a timer. So do most updaters, so only programs without a known developer are watched."""
+        path = g.get("tool") or g.get("path", "")
+        if not g["conns"] or not public(rem["ip"]) or signer(path)[0] != "none": return
+        host = g.get("host") or rem["ip"]
+        self.s.x("INSERT OR IGNORE INTO beats VALUES(?,?,?)", path, host, ts)
+        gap = regular([r["ts"] for r in self.s.q("SELECT ts FROM beats WHERE path=? AND host=? ORDER BY ts DESC LIMIT 60", path, host)][::-1])
+        if gap:
+            every = f"{round(gap / 60)} minutes" if gap >= 90 else f"{round(gap)} seconds"
+            self.finding(ts, "beat", "look", app_name(path), host, rem["remote"], f"{app_name(path)}, a program without a known developer, contacts {host} about every {every}")
+
+    def program(self, p):
+        """From Santa: a program without a known developer ran, online or not. Things you build yourself do too, so only downloads raise a finding."""
+        home = os.path.expanduser("~")
+        with self.lock:
+            new = self.s.x("INSERT OR IGNORE INTO programs VALUES(?,?,?,?,?)", p["path"], p["url"], int(p["blocked"]), p["ts"], p["ts"]).rowcount == 1
+            self.s.x("UPDATE programs SET last=MAX(last,?), blocked=MAX(blocked,?) WHERE path=?", p["ts"], int(p["blocked"]), p["path"])
+            name = app_name(p["path"])
+            if p["blocked"]: self.finding(p["ts"], "program", "look", name, p["path"], "", f"Santa stopped {name} from running")
+            elif new and not p["signed"] and (p["url"] or p["path"].startswith((home + "/Downloads/", "/Users/Shared/"))):
+                self.finding(p["ts"], "program", "look", name, p["path"], "", f"{name}, a downloaded program without a known developer, ran for the first time")
+
+    def remote_tool(self, items, ts):
+        """A screen being watched sends hundreds of times more than an idle remote control app: over 1 MB a minute against 5 KB."""
+        for i in items:
+            if self.known.base(i["app"]) in REMOTE_TOOLS and i["out"]:
+                k = (i["app"], i["org"] or i["ip"]); b = self.burst.setdefault(k, dict(rows=[], open=False)); b["rows"].append((ts, i["out"]))
+        for (app, who), b in self.burst.items():
+            b["rows"] = [r for r in b["rows"] if ts - r[0] < 60]; big = sum(r[1] for r in b["rows"]) > 300_000
+            if big:
+                b["at"] = ts; new = not b["open"]
+                if new:
+                    b["open"] = True; self.use("remote", app, who)
+                self.finding(ts, "remote", "danger", app, who, "", f"This Mac's screen looks to be shared through {app}, with someone on {who}", again=new)
+            elif b["open"] and ts - b["at"] > 120:
+                b["open"] = False; self.use("remote", app, who, end=True)
+
+    def device(self, kind, name, on):
+        """From Micro Snitch: a camera or microphone switched on. macOS should name the app within seconds."""
+        t = self.now()
+        if kind and on:
+            self.waiting[(kind, name)] = t
+        elif kind:
+            self.waiting.pop((kind, name), None)
+        for (k, n), since in list(self.waiting.items()):
+            if t - since < 8: continue
+            del self.waiting[(k, n)]
+            if not self.s.q("SELECT 1 FROM uses WHERE kind=? AND (end IS NULL OR end>=?) AND start>=? LIMIT 1", k, since - 5, since - 86400):
+                self.alert("device", "look", n, k, f"{n} switched on, but macOS did not say which app used your {k}")
+
+    def sample(self, rows, ts=None, live=True):
+        ts = int(ts or self.now())
+        groups = {}
+        for r in rows:
+            k = (r["app"], r["ip"] or r["host"], r["port"], r["proto"], r.get("host", ""), r.get("tool", ""))
+            g = groups.get(k)
+            if g is None:
+                groups[k] = dict(r)
+            else:
+                for f in ("bin", "bout", "conns", "denied"):
+                    g[f] += r[f]
+                g["rtt"] = min((x for x in (g.get("rtt"), r.get("rtt")) if x), default=None)
+        items = []
+        def work():
+            for g in groups.values():
+                rem = self.remote(g)
+                self.s.x("""INSERT INTO flows VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET
+                    bout=bout+excluded.bout, bin=bin+excluded.bin, conns=conns+excluded.conns, denied=denied+excluded.denied""",
+                         ts // 60 * 60, g["app"], rem["remote"], g["port"], g["proto"], g["bout"], g["bin"], g["conns"], g["denied"])
+                if g.get("host"):          # one address often serves many sites, so names belong to the app that used them
+                    self.s.x("INSERT INTO hosts VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET last=MAX(last,excluded.last)", g["app"], rem["remote"], g["host"].lower(), ts)
+                first = self.watch(g, rem, ts)
+                if g.get("tool"): self.tool(g, rem, ts)
+                if live: self.beat(g, rem, ts)
+                items.append(dict(app=g["app"], ip=rem["ip"], host=g.get("host", ""), org=rem["org"], cc=rem["cc"], city=rem["city"],
+                                  lat=rem["lat"], lon=rem["lon"], near=rem["near"], rtt=rem["rtt"], out=g["bout"], **{"in": g["bin"]},
+                                  conns=g["conns"], denied=g["denied"], first=first, bad=g.get("bad", False)))
+        with self.lock:
+            self.s.tx(work)
+        if live:
+            self.last["sample"] = time.time()
+            with self.lock: self.remote_tool(items, ts)
+            self.publish(dict(type="flows", t=ts, items=items))
+        return items
+
+    # ---- watches ----
+    def _first(self, app, kind, value, ts):
+        return self.s.x("INSERT OR IGNORE INTO seen VALUES(?,?,?,?)", app, kind, value, ts).rowcount == 1
+
+    def recheck(self):
+        """The malware lists changed: a site that was cleaned up loses its mark."""
+        for m in self.s.q("SELECT m.*, r.ip FROM marks m LEFT JOIN remotes r USING(remote)"):
+            hit = self.feeds.match(m["ip"] or "", m["host"])
+            if not hit or not hit["sure"]: self.s.x("DELETE FROM marks WHERE app=? AND remote=? AND host=?", m["app"], m["remote"], m["host"])
+
+    def finding(self, ts, kind, level, app, value, remote, why, log=None, detail="", again=False):
+        """again: a visitor came back. log: a shorter text for the activity log. detail: paths and internal names, one per line, shown folded."""
+        c = self.s.x("""INSERT OR IGNORE INTO findings(ts,last,kind,level,app,value,remote,why,detail) VALUES(?,?,?,?,?,?,?,?,?)""",
+                     ts, ts, kind, level, app, value, remote, why, detail)
+        old = None if c.rowcount == 1 else self.s.q("SELECT status, told FROM findings WHERE kind=? AND app=? AND value=?", kind, app, value)[0]
+        if old is None:
+            self.s.event("danger" if level == "danger" else kind, log or why, ts)
+            self.publish(dict(type="finding", level=level, why=why))
+        elif kind in ONCE or old["status"] == "over" or old["status"] == "done" and ts - old["told"] > 600 or again and old["status"] == "normal" and not own_device(value) and ts - old["told"] > 12 * 3600:      # "Dealt with" means: tell me if it happens again
+            self.s.x("UPDATE findings SET ts=?, last=?, level=?, why=?, detail=?, status='open', notified=0 WHERE kind=? AND app=? AND value=?", ts, ts, level, why, detail, kind, app, value)
+            self.s.event("danger" if level == "danger" else kind, log or why, ts); self.publish(dict(type="finding", level=level, why=why))
+        else:
+            if level == "danger":      # still happening an hour later and nobody has dealt with it: say so again
+                self.s.x("UPDATE findings SET notified=0 WHERE kind=? AND app=? AND value=? AND status='open' AND notified=1 AND told<?", kind, app, value, ts - 3600)
+            self.s.x("UPDATE findings SET last=? WHERE kind=? AND app=? AND value=?", ts, kind, app, value)
+
+    def watch(self, g, rem, ts):
+        app, learning = g["app"], ts < self.s.get("learn_until", 0)
+        hit = self.feeds.match(rem["ip"], g.get("host", ""))
+        if hit and not hit["sure"]:
+            self.finding(ts, "suspect", "look", app, rem["remote"], rem["remote"],
+                         f"{app} contacted {rem['remote']}: {hit['what'].lower()} according to {hit['list']}, not confirmed")
+        elif hit:
+            g["bad"] = True; host = g.get("host", "").lower()
+            self.s.x("INSERT INTO marks VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET list=excluded.list, last=excluded.last", app, rem["remote"], host if hit["entry"] == g.get("host") else "", hit["list"], ts)
+            name = hit["entry"] if hit["entry"] == g.get("host") else rem["remote"]
+            verb = "tried to reach" if g["denied"] and not g["conns"] else "contacted"
+            self.finding(ts, "malware", "danger", app, rem["remote"], rem["remote"],
+                         f"{app} {verb} {name}: {hit['what'].lower()}, listed by {hit['list']}")
+        new_app = self.s.x("INSERT OR IGNORE INTO apps VALUES(?,?,?)", app, g.get("path", ""), ts).rowcount == 1
+        path = g.get("path", "")
+        if not new_app and path and self.where.get(app) != path:      # updates move programs: keep a path that still exists
+            self.where[app] = path; old = self.s.q("SELECT path FROM apps WHERE app=?", app)[0]["path"]
+            if old != path and not os.path.exists(old or "") and os.path.exists(path): self.s.x("UPDATE apps SET path=? WHERE app=?", path, app)
+        if new_app and not learning:
+            self.finding(ts, "new-app", "look", app, "", rem["remote"], f"{app} went online for the first time. {signer(path)[1]}" + (f" It is not the {self.known.base(app)} you already have: that one is somewhere else or comes from another developer." if self.known.base(app) != app else ""))
+        born = ts if new_app else self.s.q("SELECT first FROM apps WHERE app=?", app)[0]["first"]
+        settled = not learning and ts - born > APP_SETTLE
+        first = False
+        # The country only counts when timing does not contradict it.
+        checks = [("company", rem["org"])] + ([("country", rem["cc"])] if rem["cc"] and not rem["near"] else [])
+        for kind, value in checks:
+            if not value or not self._first(app, kind, value, ts):
+                continue
+            if kind == "company":
+                first = True
+            if app in GENERAL or is_browser(path) and signer(path)[0] != "none" or self.known.base(app) in GENERAL and path.startswith(TOOLBOX):
+                continue
+            if settled:
+                where = f" in {rem['city'] or rem['cc']}" if rem["cc"] and not rem["near"] else ""
+                why = (f"{app} contacted {value}{where} for the first time" if kind == "company"
+                       else f"{app} contacted a new country: {value} ({rem['org'] or rem['remote']})")
+                self.finding(ts, "first-" + kind, "look", app, value, rem["remote"], why)
+            elif kind == "company":
+                self.s.event("learn", f"{app} uses {value}", ts)
+        return first
+
+    def over(self, kind, app, value, why):
+        """Something that went wrong is right again by itself."""
+        with self.lock:
+            if self.s.x("UPDATE findings SET status='over' WHERE kind=? AND app=? AND value=? AND status='open'", kind, app, value).rowcount and why: self.s.event(kind, why)
+
+    def alert(self, kind, level, app, value, why, log=None, detail="", again=False):
+        with self.lock:
+            self.finding(int(self.now()), kind, level, app, value, "", why, log, detail, again)
+
+    def answer(self, i, status):
+        """What the owner decided about a finding: normal (stay quiet), done (dealt with, tell me if it returns) or open again."""
+        with self.lock: self.s.x("UPDATE findings SET status=?, told=CASE WHEN ?='open' THEN told ELSE ? END WHERE id=?", status, status, int(self.now()), i)
+
+    def notices(self):
+        """What the companion app should show now. Urgent at once, the rest bundled, at most every 4 hours."""
+        out, mark = self.waiting_notices(); mark(True)
+        return out
+
+    def waiting_notices(self):
+        """(messages, mark). mark(True) once they arrived, mark(False) when they did not: then the next look gets them again."""
+        t, out, ids, calm = int(self.now()), [], [], []
+        with self.lock:
+            test = bool(self.s.get("test_alert"))
+            if test: out.append(dict(title="Test alert", body="Notifications work. A real one says what happened and what to do.", urgent=True))
+            new = [f for f in self.s.q("SELECT id, kind, level, app, why FROM findings WHERE notified=0 AND status='open' ORDER BY id") if f["id"] not in self.sending]
+            for f in [f for f in new if f["level"] == "danger"][:3]:
+                out.append(dict(title={"remote": "Someone connected to this Mac", "startup": "An unsigned program will start by itself", "maker": "An app lost its developer signature", "protection": "A Mac protection was turned off", "blind": "Mac Watcher cannot see everything",
+                                       "door": "An unsigned program opened this Mac to others", "wifi": "Your Wi-Fi is less protected than before"}.get(f["kind"]) or f"{f['app']} contacted known malware", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
+            for f in [f for f in new if f["kind"] == "wifi" and f["level"] != "danger"]:       # only useful while you are still on it
+                out.append(dict(title="This Wi-Fi is not safe", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
+            rest = [f for f in new if f["level"] != "danger" and f["kind"] != "wifi"]
+            if rest and t - self.s.get("calm_at", 0) > 4 * 3600:
+                calm = [f["id"] for f in rest]; out.append(dict(title=f"{len(rest)} new thing{'s' if len(rest) > 1 else ''} to review", body=rest[-1]["why"], urgent=False))
+            held = set(ids + calm); self.sending |= held
+
+        def mark(arrived):
+            with self.lock:
+                try:
+                    if arrived:
+                        for i in ids + calm: self.s.x("UPDATE findings SET notified=1, told=? WHERE id=?", t, i)
+                        if calm: self.s.set("calm_at", t)
+                        if test: self.s.set("test_alert", False)
+                finally: self.sending -= held
+        return out, mark
+
+    def use(self, kind, app, detail="", end=False):
+        """Opens or closes one stretch of use of a sensor or of remote control."""
+        t = int(self.now())
+        with self.lock:
+            self.s.x("UPDATE uses SET end=? WHERE kind=? AND app=? AND detail=? AND end IS NULL", t, kind, app, detail)
+            if not end:
+                self.s.x("INSERT INTO uses(kind,app,detail,start) VALUES(?,?,?,?)", kind, app, detail, t)
+
+    def sensor(self, kind, app, end=False):
+        if app == "local.mac-watch.helper":
+            return
+        name = bundle_name(app)
+        self.use(kind, name, end=end)
+        if not end:
+            last = self.s.q("SELECT start FROM uses WHERE kind=? AND app=? ORDER BY id DESC LIMIT 1 OFFSET 1", kind, name)
+            if not last or self.now() - last[0]["start"] > 600:      # an app that blinks on and off is one line, not fifty
+                self.s.event("sensor", f"{name} used your {kind}")

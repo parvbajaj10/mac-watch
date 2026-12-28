@@ -1,0 +1,183 @@
+import argparse, signal, sys, threading, time
+import os, subprocess
+from . import sources
+from . import addons
+from .live import Live
+from .access import Access
+from .away import Away
+from .guard import Guard
+from .devices import Devices, tailscale
+from .engine import Engine
+from .feeds import Feeds
+from .geo import DATA, ROOT, Geo
+from .server import Hub, phone_path, secret, serve, ticket
+from .store import Store
+from .wifi import Wifi
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="mac-watch")
+    ap.add_argument("command", nargs="?", default="open", choices=["open", "run", "stop", "import", "login", "phone", "test-alert"])
+    ap.add_argument("file", nargs="?", help="import: a file saved from 'littlesnitch log-traffic'.  login and phone: on or off")
+    ap.add_argument("--port", type=int, default=8787)
+    a = ap.parse_args()
+    url = f"http://127.0.0.1:{a.port}"
+    if a.command == "login":
+        return login(a.file)
+    if a.command == "test-alert":
+        Store().set("test_alert", True)
+        return print("A test notification should appear within 5 seconds. If not, allow notifications for Mac Watch in System Settings.")
+    if a.command == "phone":
+        return phone(a.file, a.port)
+    if a.command == "stop":
+        return print("mac-watch is stopped." if halt() else "mac-watch is not running.")
+    show = lambda: subprocess.run(["/usr/bin/open", f"{url}/?open={ticket(secret())}"])       # lets your browser in
+    if a.command == "run" and running(a.port):
+        print(f"mac-watch is already running: {url}")
+        return show()
+    if a.command == "open":
+        if not running(a.port): start(a.port)
+        if not running(a.port): return print(f"mac-watch did not start. The reason is in {LOG}")
+        print(f"mac-watch is running: {url}\nYou can close this window. Stop it with: mac-watch stop")
+        return show()
+    store, feeds, hub = Store(), Feeds(), Hub()
+    feeds.refresh(fetch=False)
+    e = Engine(store, Geo(), feeds, hub.publish, live=a.command == "run")      # an import must not end what the running copy is recording
+    e.access = Access(e); e.guard = Guard(e); e.away = Away(e); e.devices = Devices(e); e.live = Live(e); e.wifi = Wifi(e); e.knock = addons.Knock(e)
+    if a.command == "import":
+        return load(e, a.file)
+    srv = serve(e, hub, a.port)
+    if store.get("phone") and store.get("phone_path") != phone_path(secret()): threading.Thread(target=phone, args=("on", a.port, store, True), daemon=True).start()      # the private path changed
+    stop = threading.Event(); alive, now = store.get("alive"), int(time.time())
+    waiting = [(alive, now)]
+    def snitch():
+        if waiting: e.catch_up(*waiting.pop())          # once: after a failure a second try would count twice
+        sources.snitch(e.snitch_sample, stop)
+    def upkeep():
+        while True:
+            try: feeds.refresh(); e.recheck(); store.prune()
+            except Exception as x: print("upkeep:", x, file=sys.stderr)
+            if stop.wait(1800): return
+    jobs = dict(upkeep=upkeep, access=lambda: e.access.run(stop), knock=lambda: e.knock.run(stop), santa=lambda: addons.programs(e.program, stop), nettop=lambda: sources.nettop(e.nettop_sample, stop),
+                sensors=lambda: sources.sensors(e.sensor, stop), micro=lambda: sources.micro_snitch(e.device, stop), snitch=snitch,
+                location=lambda: sources.location(e.follow, stop, os.path.join(DATA, "location.json")), check=lambda: e.check.run(stop))
+    for name, job in jobs.items():
+        threading.Thread(target=e.check.keep, args=(name, job, stop), daemon=True).start()
+    def quit(*_): stop.set(); threading.Thread(target=srv.shutdown).start()
+    signal.signal(signal.SIGTERM, quit); signal.signal(signal.SIGINT, quit)
+    print(f"mac-watch is running: {url}   (Control C stops it)", flush=True)
+    helper = os.path.join(ROOT, "Mac Watch.app")
+    if os.path.isdir(helper):
+        subprocess.run(["/usr/bin/open", "-g", helper])
+    srv.serve_forever(); time.sleep(0.5)
+
+
+def running(port):
+    import socket
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+AGENT = os.path.expanduser("~/Library/LaunchAgents/local.mac-watch.plist")
+LOG = os.path.join(DATA, "mac-watch.log")
+
+
+def start(port):
+    """Runs on its own, so the Terminal window can be closed. With start at login on, macOS keeps it running."""
+    if port == 8787 and os.path.exists(AGENT):
+        job = f"gui/{os.getuid()}"; subprocess.run(["/bin/launchctl", "bootstrap", job, AGENT], capture_output=True); subprocess.run(["/bin/launchctl", "kickstart", f"{job}/local.mac-watch"], capture_output=True)
+        for _ in range(100):
+            if running(port): return
+            time.sleep(.1)
+    with open(LOG, "ab") as f:
+        if f.tell() > 1_000_000: f.truncate(0)
+        subprocess.Popen([os.path.join(ROOT, "mac-watch"), "run", "--port", str(port)], stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+    for _ in range(100):
+        if running(port): return
+        time.sleep(.1)
+
+
+def halt():
+    """Stops the copy that runs under this account. True when there was one."""
+    r = subprocess.run(["/usr/bin/pgrep", "-U", str(os.getuid()), "-f", "[Pp]ython.* -m macwatch run"], capture_output=True, text=True)
+    for pid in map(int, r.stdout.split()):
+        try:
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(200): os.kill(pid, 0); time.sleep(.1)      # until it is really gone, so that two never write at once
+        except ProcessLookupError: pass
+    return bool(r.stdout.split())
+
+
+def login(want):
+    """Starts mac-watch when you log in, as you, without admin rights. 'off' removes it again."""
+    import plistlib
+    label, uid = "local.mac-watch", os.getuid()
+    path = AGENT
+    if want not in ("on", "off"):
+        return print("Starts at login: " + ("yes" if os.path.exists(path) else "no") + ".  Change it with: mac-watch login on|off")
+    subprocess.run(["/bin/launchctl", "bootout", f"gui/{uid}/{label}"], capture_output=True)
+    if want == "off":
+        if os.path.exists(path): os.remove(path)
+        return print("mac-watch no longer starts at login.")
+    halt()
+    with open(path, "wb") as f:
+        plistlib.dump(dict(Label=label, ProgramArguments=[os.path.join(ROOT, "mac-watch"), "run"], RunAtLoad=True,
+                           KeepAlive={"SuccessfulExit": False}, ProcessType="Interactive", StandardErrorPath=LOG), f)      # "Background" is starved for minutes right after login
+    r = subprocess.run(["/bin/launchctl", "bootstrap", f"gui/{uid}", path], capture_output=True, text=True)
+    print("mac-watch is running and starts at every login." if r.returncode == 0 else "macOS refused: " + r.stderr.strip())
+
+
+def phone(want, port, store=None, quiet=False):
+    """Shows the page on your own iPhone and iPad through Tailscale. It is never public.
+    Plain http on purpose: Tailscale already encrypts everything between your devices, and an https certificate would
+    put this Mac's name in a public register for good."""
+    import json
+    store, run = store or Store(), tailscale
+    now = store.get("phone")
+    if want not in ("on", "off"):
+        return print(f"Phone access: http://{now['host'].split('.')[0]}" if now else "Phone access is off.  Turn it on with: mac-watch phone on")
+    if want == "off":
+        store.set("phone", None); r = run("serve", "--http=80", "off")
+        return print("Phone access is off.")
+    r = run("status", "--json")
+    s = json.loads(r.stdout) if r and r.returncode == 0 else {}
+    if s.get("BackendState") != "Running":
+        return print("Open the Tailscale app on this Mac and sign in, then run this again.")
+    me = s["Self"]; host = me["DNSName"].rstrip("."); user = s["User"][str(me["UserID"])]["LoginName"]
+    r = run("serve", "--bg", "--http=80", f"http://127.0.0.1:{port}{phone_path(secret())}")
+    if r is None or r.returncode:
+        return print("Tailscale said: " + (r.stderr or r.stdout if r else "nothing").strip())
+    store.set("phone", dict(host=host, user=user)); store.set("phone_path", phone_path(secret()))
+    if quiet: return
+    print(f"On your iPhone or iPad, signed in to Tailscale as the same person, open:\n\n    http://{host.split('.')[0]}\n    http://{host}   (if the short one does not open)\n\nThen Share, Add to Home Screen, for full screen.")
+
+
+def load(e, path):
+    """Little Snitch history teaches the watch what is normal, so it skips the learning day."""
+    started, n, oldest = e.s.get("started") // 60 * 60, 0, None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        first = next((sources.when(r["ts"]) for r in sources.snitch_rows(f)), None)
+    if first is None:
+        return print("Nothing to import in that file.")
+    e.s.x("DELETE FROM incoming WHERE first<?", started)
+    e.s.x("DELETE FROM flows WHERE minute>=? AND minute<?", first // 60 * 60, started)      # importing twice must not count twice
+    with open(path, encoding="utf-8", errors="replace") as f:
+        batch, at = [], None
+        def flush():
+            if batch: e.sample(batch, at, live=False)
+        for r in sources.snitch_rows(f):
+            try: ts = sources.when(r["ts"])
+            except ValueError: continue
+            if ts >= started: continue          # live collection already has it
+            if ts != at: flush(); batch, at = [], ts
+            r["app"] = e.known.name(r["path"])
+            if r.get("incoming"): e.incoming([r], ts, live=False); continue
+            batch.append(r); n += 1; oldest = min(oldest or ts, ts)
+        flush()
+    if oldest and started - oldest > 86400: e.s.set("learn_until", min(e.s.get("learn_until") or int(time.time()), int(time.time())))
+    print(f"imported {n:,} rows")
+
+
+if __name__ == "__main__":
+    main()

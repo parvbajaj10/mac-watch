@@ -1,0 +1,67 @@
+"""Mac Watcher with invented data, for trying it out and for screenshots. Reads nothing from this Mac and records nothing.
+Run: /usr/bin/python3 tools/demo.py      Then open the address it prints."""
+import os, random, shutil, sys, tempfile, threading, time
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+real = os.path.join(ROOT, "data"); fake = os.environ["MAC_WATCH_DATA"] = tempfile.mkdtemp(prefix="mac-watch-demo-")
+os.symlink(os.path.join(real, "geo"), os.path.join(fake, "geo")); sys.path.insert(0, ROOT)
+from macwatch import engine, server
+from macwatch.engine import Engine
+from macwatch.feeds import Feeds, FEEDS
+from macwatch.geo import Geo
+from macwatch.server import Hub, serve, ticket, secret
+from macwatch.store import Store
+
+PORT, NOW, rnd = 8790, int(time.time()), random.Random(4)
+nobody = lambda path: ("", "", "ok"); engine.signer = nobody; server.signer = nobody; server.about = lambda *a: ""       # no look at the programs really installed here
+# Public addresses of large services. Who contacts whom, when and how much is made up.
+SITES = {"github.com": "140.82.112.4", "apple.com": "17.253.144.10", "fonts.example.com": "142.250.72.14", "cdn.example.net": "104.16.132.229", "mail.example.org": "13.107.42.14", "files.example.com": "162.125.248.18",
+         "news.example.net": "151.101.1.140", "music.example.com": "35.186.224.25", "sao.example.com": "177.71.128.10", "tokyo.example.com": "13.112.0.10", "sydney.example.com": "13.54.0.10", "cape.example.com": "13.244.0.10", "mumbai.example.com": "13.126.0.10", "paris.example.com": "13.36.0.10"}
+APPS = {"Safari": ["github.com", "news.example.net", "cdn.example.net", "fonts.example.com", "paris.example.com"], "Mail": ["mail.example.org", "apple.com"], "Music": ["music.example.com", "apple.com"], "Notes Sync": ["files.example.com", "tokyo.example.com"],
+        "Photo Editor": ["cdn.example.net", "sydney.example.com"], "Team Chat": ["mumbai.example.com", "cdn.example.net"], "Backup": ["files.example.com", "sao.example.com"], "Weather": ["apple.com", "cape.example.com"]}
+
+
+def row(app, host, size=1.0, denied=0):
+    out = int(rnd.lognormvariate(9, 1.4) * size); far = rnd.uniform(120, 260)
+    return dict(app=app, path=f"/Applications/{app}.app/Contents/MacOS/{app}", ip=SITES[host], host=host, port=443, proto="tcp", bout=0 if denied else out, bin=0 if denied else int(out * rnd.uniform(1, 9)), conns=0 if denied else 1, denied=denied, rtt=far)
+
+
+class Quiet:
+    """Stands in for the parts that would look at the real Mac."""
+    permissions = {}
+    def __init__(self, **k): self.__dict__.update(k)
+    def view(self, *a, **k): return None
+
+
+def main():
+    hub = Hub(); feeds = Feeds(); feeds.status = [dict(name=f["name"], what=f["what"], sure=f.get("sure", True), n=n, updated=NOW - 1800, error=None, kind=f["kind"], url=f["url"]) for f, n in zip(FEEDS, (4, 1540, 62, 610, 380))]
+    e = Engine(Store(), Geo(), feeds, hub.publish); e.set_home(51.51, -0.13, "London"); e.s.set("started", NOW - 9 * 86400); e.s.set("learn_until", NOW)
+    e.devices = Quiet(view=lambda *a: [dict(name="Mac", on=True)]); e.live = Quiet(view=lambda *a: None); e.away = Quiet(view=lambda *a: []); e.wifi = Quiet(); e.guard = Quiet()
+    ago = lambda days: NOW - int(days * 86400)
+    perm = lambda *p: [dict(app=a, since=ago(d)) for a, d in p]
+    e.access = Quiet(permissions=dict(Camera=[]), view=lambda: dict(powers=[dict(name="Reader View", can="Read and change every page")], protections=[dict(name=n, ok=ok, text=t) for n, ok, t in (("System Integrity Protection", True, "On"), ("FileVault", True, "On"), ("Firewall", True, "On"), ("Automatic security updates", True, "On"))],
+        trusted=[dict(name="Browser extension", items=["Reader View (Safari)"])], knock=dict(n=212, unsigned=[], at=NOW - 7200, failed=False, here=True), santa=dict(here=False, programs=[]), incoming=[], now=[], recent=[dict(kind="camera", app="Team Chat", detail="", n=4, last=NOW - 5000, secs=5400), dict(kind="microphone", app="Team Chat", detail="", n=6, last=NOW - 5000, secs=6100)],
+        doors=[], firewall=True, permissions={"Camera": perm(("Team Chat", 90)), "Microphone": perm(("Team Chat", 90), ("Voice Memos", 200)), "Screen recording": perm(("Team Chat", 40)), "Control this Mac": [], "Read all files": perm(("Backup", 300))}, openers=[], wifi=dict(ok=True, text="WPA3. Well protected")))
+    e.check.lines = lambda: []; e.alerts = True; e.alerts_at = NOW + 10 ** 8
+    for t in range(ago(7), NOW, 900):
+        h = time.localtime(t).tm_hour; busy = .15 if h < 7 else 1 if h < 19 else .6
+        e.sample([row(a, rnd.choice(s), 40 * busy) for a, s in APPS.items() if rnd.random() < busy], t, live=False)
+    e.s.x("DELETE FROM findings"); e.s.x("DELETE FROM events")
+    e.finding(NOW - 240, "malware", "danger", "Free Video Converter", "203.0.113.66", "", "Free Video Converter tried to reach bad.example.org: site serving malware right now, listed by URLhaus")
+    e.finding(NOW - 4200, "permission", "look", "Photo Editor", "ScreenCapture|photo.editor", "", "Photo Editor was given a new permission: screen recording")
+    e.finding(NOW - 9100, "first-country", "look", "Notes Sync", "JP", SITES["tokyo.example.com"], "Notes Sync contacted a new country: JP (Amazon.com, Inc.)")
+    e.finding(NOW - 16000, "new-app", "look", "Weather", "", SITES["apple.com"], "Weather went online for the first time")
+    e.s.x("UPDATE findings SET notified=1")
+    srv = serve(e, hub, PORT)
+    def traffic():
+        while True:
+            e.sample([row(a, rnd.choice(APPS[a]), 3) for a in rnd.sample(list(APPS), 3)] + ([row("Free Video Converter", "sao.example.com", denied=2)] if rnd.random() < .12 else [])); time.sleep(1.6)
+    threading.Thread(target=traffic, daemon=True).start()
+    print(f"Demo with invented data: http://127.0.0.1:{PORT}/?open={ticket(secret())}", flush=True)
+    try: srv.serve_forever()
+    except KeyboardInterrupt: pass
+    finally: shutil.rmtree(fake, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    import signal; signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    main()

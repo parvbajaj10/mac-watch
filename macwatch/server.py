@@ -1,0 +1,480 @@
+"""Local web server. Answers only this Mac, only for its own page."""
+import hashlib, hmac, io, json, os, queue, re, secrets, select, socket, subprocess, threading, time
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+from . import explain, phone
+from .engine import REMOTE_TOOLS, expected
+from .apps import about, is_browser, owner, real_path, signer
+from .devices import offer_exit
+from .geo import DATA, ROOT
+
+WEB = os.path.join(ROOT, "web")
+FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/globe.js": ("globe.js", "text/javascript"),
+         "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
+         "/land.bin": ("land.bin", "application/octet-stream"),
+         "/land.txt": ("land.txt", "text/plain"), "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
+         **{f"/icon-{n}.png": (f"icon-{n}.png", "image/png") for n in (180, 192, 512)},
+         **{f"/splash-{d}-{o}.jpg": (f"splash-{d}-{o}.jpg", "image/jpeg") for d in ("iphone", "ipad", "ipad3") for o in "pl"}}      # nothing else in the folder can be fetched
+CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+
+class Hub:
+    def __init__(self):
+        self.clients, self.lock = set(), threading.Lock()
+
+    def publish(self, msg):
+        data = json.dumps(msg, separators=(",", ":"))
+        with self.lock:
+            for q in list(self.clients):
+                try:
+                    q.put_nowait(data)
+                except queue.Full:                 # frozen for minutes: end its connection, so it connects again when it wakes up
+                    q.left = True; self.clients.discard(q)
+
+
+def midnight():
+    return int(datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
+def todo(f):
+    app = f["app"]
+    if f["kind"] == "malware-phone" and (app == "App not known" or app.endswith(", probably")):
+        return ["Close the apps and tabs you have open on that device. Which of them it was is not certain, because this was seen on its way through your Mac.", "Installed something new lately? Delete it.", "If you typed a password there, change it from another device."]
+    if f["kind"] == "malware-phone":
+        return [f"Close {app} on that device. If it is a browser, close the tab and do not open anything it downloaded.", f"Not an app you know? Delete it from that device.", "If you typed a password there, change it from another device."]
+    if f["kind"] == "malware":
+        return [f"Quit {app} now. If it will not quit, use Force Quit or turn off Wi-Fi.",
+                f"Not something you installed? Move {app} to the Bin and check System Settings, General, Login Items for anything you do not know.",
+                f"Something you trust, like a browser? Then a website caused it: close that tab, and do not open anything it downloaded.",
+                "In Little Snitch, add a rule that denies this address for any app.",
+                "If you typed a password into it, change that password from another device."]
+    if f["kind"] == "remote" and app.split(" (")[0] in REMOTE_TOOLS:
+        return ["Is this you, from another device? Then mark it as expected.", f"Not you? Quit {app} now. That ends the session.", f"Then change the password for {app} and for this Mac, or remove {app}."]
+    if f["kind"] == "blind":
+        fix = {"Little Snitch's log": "In Little Snitch, open Settings, Security and check that Allow access via Terminal is on.", "Micro Snitch": "Open Micro Snitch again.", "The Santa link": "Open System Settings, General, Login Items & Extensions and check that Santa is allowed."}
+        return ["Did you quit or change something just now? Start it again and this closes by itself.", fix.get(f["value"], "Quit Mac Watcher and start it again."), "Not you? Restart the Mac. Malware sometimes switches off what could see it."]
+    if f["kind"] == "door":
+        return ["Did you start a server, share something or install this on purpose? Then mark it as expected.", f"Not on purpose? Quit {app}. That closes the door.", "Turn on the firewall in System Settings, Network, so that new programs have to ask first."]
+    if f["kind"] == "power":
+        return ["Did you just allow this, or does it fit what the extension is for? Then mark it as expected.", "Not sure? Turn it off in the browser's extension settings until you know. Extensions are sometimes sold, and the new owner adds more.", "If it could read your sign-in cookies and you do not trust it, remove it, then sign out of important sites and in again."]
+    if f["kind"] == "wifi" and f["level"] == "danger":
+        return ["Leave this network now and use your iPhone's hotspot.", "At home? Check the router's Wi-Fi security in its settings. It should be WPA2 or WPA3.", "Changed it yourself? Then mark it as expected."]
+    if f["kind"] == "wifi":
+        return ["Your iPhone's hotspot is the safer choice, above all for banking or work.", "Staying? Use only sites with https, and turn on a VPN if you have one.", "Never continue past a certificate warning on this network."]
+    if f["kind"] == "protection":
+        return ["Did you turn this off yourself? Turn it back on when you are done.", "Not you? Turn it on again now in System Settings, Privacy & Security or Network.", "Then look at Review and Apps for anything new around the same time."]
+    if f["kind"] == "trust":
+        return ["Did you just install or set this up? Then mark it as expected.", {"Trusted certificate": "Not you? Delete it in Keychain Access. Whoever made it could read your encrypted traffic.",
+                "Browser extension": "Not you? Remove it in that browser's extension settings. Extensions can read the pages you open."}.get(f["value"], "Not you? Look for it in System Settings and remove it.")]
+    if f["kind"] == "program":
+        return ["Did you download or build it on purpose? Then mark it as expected.", f"Not you? Quit it, then delete {f['value']}.", "Changed a password while it was running? Change it again from another device."]
+    if f["kind"] == "tool":
+        return ["Is it a script or program you ran or built yourself? Then mark it as expected.", f"Not you? Quit it, and look at {f['value']} before deleting it."]
+    if f["kind"] == "maker":
+        return [f"Did you just install or build this version of {app} yourself? Then mark it as expected.", f"Not you? Quit {app}, delete it, and download it again from its own website.", "Apps are sometimes sold to another company. A quick search for the name tells you."]
+    if f["kind"] == "beat":
+        return ["Is it something you run or built yourself, like a monitor or sync script? Then mark it as expected.", f"Not you? Quit {app} and deny {f['value']} in Little Snitch.", "Then find what starts it in System Settings, General, Login Items & Extensions."]
+    if f["kind"] == "router":
+        return ["Did you restart or replace your router just now? Then mark it as expected.", "On public Wi-Fi? Leave that network. Someone may be passing your traffic through their own device.", "At home and nothing changed? Restart the router, and change its password."]
+    if f["kind"] == "device":
+        return ["Were you on a call or recording? Then mark it as expected.", "Not you? Look at the Access tab for apps allowed to use it, and remove any you do not know."]
+    if f["kind"] == "incoming":
+        return [f"Do you share something through {app} on purpose? Then mark it as expected.", f"Not on purpose? Quit {app}, and turn on the firewall in System Settings, Network."]
+    if f["kind"] == "remote":
+        return ["Is this you, from another device? Then mark it as expected.",
+                f"Not you? Turn off {app} in System Settings, General, Sharing. That disconnects them.", "Then change this Mac's password."]
+    if f["kind"] == "startup":
+        return [f"Did you just install or update {app}? Then mark it as expected.",
+                "Not you? Turn it off in System Settings, General, Login Items & Extensions.", "Then find the program shown under Details, and delete it if you do not recognise it."]
+    if f["kind"] == "permission":
+        return ["Did you just allow this? Then mark it as expected.", "Not you? Remove it in System Settings, Privacy & Security, then find out what the app is."]
+    if f["kind"] == "new-app":
+        return ["Did you just install or run it? Then mark it as expected.", "Not you? Quit it, and look at where it is stored before deleting it."]
+    if f["kind"] == "suspect":
+        return ["This list is not certain, so there is no need to panic.", f"If you do not know why {app} would contact this address, deny it in Little Snitch."]
+    return [f"Does it make sense for {app}? Then mark it as expected and it stays quiet.", "If not, deny it in Little Snitch. You can always undo that."]
+
+
+def health(e, now):
+    """What Mac watch cannot see right now. A quiet page must never look like a safe one."""
+    out = []
+    if now - e.began < 120: return out
+    out += e.check.lines()
+    if now - getattr(e, "alerts_at", 0) > 120: out.append("The Mac Watch helper is not running, so alerts cannot appear")
+    old = [f["name"] for f in e.feeds.status if f["sure"] and now - (f["updated"] or 0) > 3 * 86400]
+    if getattr(e, "access", None) and e.access.permissions is None: out.append("New app permissions go unseen. Turn on Mac Watch in System Settings, Privacy & Security, Full Disk Access")
+    if e.knock_fails >= 3: out.append("KnockKnock's daily scan keeps failing, so rare kinds of startup items go unseen. Open KnockKnock once to see why")
+    if old: out.append(f"Malware list out of date: {', '.join(old)}")
+    return out
+
+
+def edition():
+    """Changes whenever a file of the page changes, so an app left open on a phone knows it is out of date."""
+    return max(int(os.stat(os.path.join(WEB, f)).st_mtime) for f, _ in FILES.values())
+
+
+def log(s, n=9, a=0, z=1 << 40):
+    """The newest events in plain words, repeats folded into one line. a and z: only between these times."""
+    rows, at = [], {}
+    paths = {r["app"]: r["path"] or "" for r in s.q("SELECT app, path FROM apps")}
+    for r in s.q("SELECT ts, kind, text FROM events WHERE ts>=? AND ts<? ORDER BY id DESC LIMIT ?", a, z, 80 if n < 10 else 2000):
+        app, uses, org = r["text"].partition(" uses ") if r["kind"] == "learn" else (r["text"], "", "")
+        key = (r["kind"], app); old = at.get(key)
+        if old:
+            old["n"] += 1
+            if org and org not in old["orgs"]: old["orgs"].append(org)
+        else: at[key] = dict(ts=r["ts"], kind=r["kind"], app=app, n=1, orgs=[org] if org else []); rows.append(at[key])
+    out = []
+    for r in rows[:n]:
+        text = r["app"]
+        if r["orgs"]:
+            what = "iPhone simulator" if "/CoreSimulator/" in paths.get(text, "") else about(text, paths.get(text, ""))
+            text += (f" ({what})" if what else "") + f" uses {r['orgs'][0]}" + (f" and {len(r['orgs']) - 1} more" if len(r["orgs"]) > 1 else "")
+        elif r["n"] > 1: text += f" ({r['n']} times)"
+        out.append(dict(ts=r["ts"], kind=r["kind"], text=text))
+    return out
+
+
+def days(s):
+    """Every day that is still kept, newest first."""
+    return s.q("""SELECT d.*, (SELECT COUNT(*) FROM findings WHERE ts>=d.at AND ts<d.at+86400) n, (SELECT COUNT(*) FROM findings WHERE level='danger' AND ts>=d.at AND ts<d.at+86400) bad
+        FROM (SELECT CAST(strftime('%s', day, 'utc') AS INTEGER) at, SUM(o) o, SUM(i) i, COUNT(DISTINCT app) apps FROM
+            (SELECT date(minute,'unixepoch','localtime') day, app, SUM(bout) o, SUM(bin) i FROM flows GROUP BY 1, 2) GROUP BY day) d ORDER BY at DESC""")
+
+
+def recap(s, now=None):
+    """The last 7 days in a few lines of (title, text). Only what is new, large or was flagged."""
+    now = int(now or time.time()); a, out = now - 7 * 86400, []
+    def names(rows, most=6): return ", ".join(rows[:most]) + (f" and {len(rows) - most} more" if len(rows) > most else "")
+    def size(n):
+        for u in ("bytes", "KB", "MB", "GB"):
+            if n < 1000 or u == "GB": return f"{n:.0f} {u}" if n >= 10 or u == "bytes" else f"{n:.1f} {u}"
+            n /= 1000
+    oldest = s.q("SELECT MIN(minute) a FROM flows")[0]["a"]
+    if oldest is None: return out
+    tot = lambda x, z: s.q("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i FROM flows WHERE minute>=? AND minute<?", x, z)[0]
+    t, was = tot(a, now + 60), tot(a - 7 * 86400, a); more = ""
+    if oldest <= a - 7 * 86400 and was["o"] > 1e6:
+        r = t["o"] / was["o"]; more = f". That is {r:.1f} times the week before" if r >= 1.5 else ". That is much less than the week before" if r <= .5 else ". About the same as the week before"
+    out.append(("Sent and received", f"{size(t['o'])} sent, {size(t['i'])} received{more}"))
+    top = s.q("SELECT app, SUM(bout) o FROM flows WHERE minute>=? GROUP BY app ORDER BY o DESC LIMIT 3", a)
+    out.append(("Sent the most", ", ".join(f"{r['app']} ({size(r['o'])})" for r in top)))
+    if oldest <= a - 86400:           # else everything would be new
+        apps = [r["app"] for r in s.q("SELECT f.app, a.path, SUM(bout+bin) n FROM flows f LEFT JOIN apps a USING(app) GROUP BY f.app HAVING MIN(minute)>=? ORDER BY n DESC", a) if not (r["path"] or "").startswith(("/System/", "/usr/", "/Library/Apple/"))]          # macOS's own parts are not news
+        out.append(("New apps online", names(apps) or "None"))
+        lands = [r["cc"] for r in s.q("SELECT r.cc FROM flows f JOIN remotes r USING(remote) WHERE NOT r.near AND r.cc<>'' GROUP BY r.cc HAVING MIN(f.minute)>=? ORDER BY SUM(f.bout) DESC", a)]
+        out.append(("New countries", lands))
+    f = s.q("SELECT status, level, COUNT(*) n FROM findings WHERE ts>=? GROUP BY 1, 2", a); n = sum(r["n"] for r in f); bad = sum(r["n"] for r in f if r["level"] == "danger"); wait = sum(r["n"] for r in f if r["status"] == "open")
+    out.append(("Findings", f"{n}, {f'{bad} of them urgent' if bad else 'none of them urgent'}. {f'{wait} still in Review' if wait else 'All dealt with'}" if n else "None"))
+    return out
+
+
+def one_day(e, a):
+    s, z = e.s, a + 86400
+    used = s.q("SELECT kind, app, detail, COUNT(*) n, MIN(start) first FROM uses WHERE start<? AND (end>=? OR end IS NULL AND start>=?) GROUP BY 1, 2, 3 ORDER BY kind='remote' DESC, n DESC LIMIT 20", z, a, a)
+    return dict(apps=s.q("SELECT app, SUM(bout) o, SUM(bin) i FROM flows WHERE minute>=? AND minute<? GROUP BY app ORDER BY o+i DESC LIMIT 12", a, z),
+                where=s.q("SELECT CASE WHEN r.near THEN '~near' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND f.minute<? AND (r.near OR r.cc<>'') GROUP BY 1 ORDER BY o+i DESC LIMIT 12", a, z),
+                found=s.q("SELECT ts, level, why FROM findings WHERE ts>=? AND ts<? ORDER BY level='danger' DESC, ts LIMIT 30", a, z), used=used, log=log(s, 40, a, z))
+
+
+def search(s, q):
+    """Which app contacted this site or company, on this Mac and on the phone and iPad. The answer never leaves this Mac."""
+    q = q.strip()[:80]
+    if len(q) < 2: return []
+    like = "%" + re.sub(r"([\\%_])", r"\\\1", q) + "%"
+    mac = s.q(r"""SELECT h.app, h.host site, r.org, CASE WHEN r.near THEN '~near' ELSE r.cc END cc, MAX(h.last) last, 'Mac' device, MAX(EXISTS(SELECT 1 FROM marks m WHERE m.app=h.app AND m.remote=h.remote AND m.host IN ('', h.host))) bad
+        FROM hosts h JOIN remotes r USING(remote) WHERE h.host LIKE ? ESCAPE '\' OR h.app LIKE ? ESCAPE '\' OR r.org LIKE ? ESCAPE '\' GROUP BY h.app, h.host ORDER BY last DESC LIMIT 60""", like, like, like)
+    more = s.q(r"""SELECT f.app, r.ip site, r.org, CASE WHEN r.near THEN '~near' ELSE r.cc END cc, MAX(f.minute) last, 'Mac' device, MAX(EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote)) bad
+        FROM flows f JOIN remotes r USING(remote) WHERE (r.org LIKE ? ESCAPE '\' OR r.ip LIKE ? ESCAPE '\') AND NOT EXISTS(SELECT 1 FROM hosts h WHERE h.app=f.app AND h.remote=f.remote) GROUP BY f.app, r.org ORDER BY last DESC LIMIT 30""", like, like)
+    away = s.q(r"""SELECT f.app, COALESCE(NULLIF(f.host,''), f.remote) site, COALESCE(r.org,'') org, COALESCE(r.cc,'') cc, MAX(f.last) last, f.device, 0 bad FROM phone_flow f LEFT JOIN remotes r USING(remote)
+        WHERE f.host LIKE ? ESCAPE '\' OR f.app LIKE ? ESCAPE '\' OR r.org LIKE ? ESCAPE '\' GROUP BY f.device, f.app, 2 ORDER BY last DESC LIMIT 30""", like, like, like)
+    return sorted(mac + more + away, key=lambda r: -r["last"])[:80]
+
+
+def state(e):
+    s, day, now = e.s, midnight(), int(time.time())
+    tot = s.q("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i, COALESCE(SUM(conns),0) c, COALESCE(SUM(denied),0) d, COUNT(DISTINCT remote) r FROM flows WHERE minute>=?", day)[0]
+    where = s.q("""SELECT CASE WHEN r.near THEN '~near' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i, SUM(f.denied) d, MAX(EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote)) bad
+        FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND (r.near OR r.cc<>'') GROUP BY 1 ORDER BY o DESC LIMIT 8""", day)
+    recent = s.q("SELECT app, SUM(bout) o, SUM(bin) i, SUM(conns) c, SUM(denied) d FROM flows WHERE minute>=? GROUP BY app ORDER BY o+i DESC LIMIT 6", now - 900)
+    bins = s.q("SELECT (minute-?)/600 b, SUM(bout) o, SUM(bin) i, SUM(denied) d FROM flows WHERE minute>=? GROUP BY b", day, day)
+    marks = s.q("SELECT (ts-?)/600 b, MAX(level='danger') bad, COUNT(*) n FROM findings WHERE ts>=? GROUP BY b", day, day)
+    return dict(edition=edition(), now=now, day=day, started=min(s.get("started") or now, s.q("SELECT MIN(minute) a FROM flows")[0]["a"] or now), learn_until=s.get("learn_until"), home=e.home, totals=tot, where=where,
+                active=s.q("SELECT r.cc, MAX(EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote) OR f.denied>0) bad FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND NOT r.near AND r.cc<>'' GROUP BY r.cc", now - 1800),
+                recent=recent, bins=bins, marks=marks,
+                open=s.q("SELECT COUNT(*) n, COALESCE(SUM(level='danger'),0) bad FROM findings WHERE status='open'")[0],
+                log=log(s),
+                using=s.q("SELECT kind, app, detail FROM uses WHERE end IS NULL AND kind<>'location' ORDER BY kind='remote' DESC, start DESC LIMIT 4"),
+                alerts=getattr(e, "alerts", None), health=health(e, now), devices=e.devices.view(),
+                live=now - e.last.get("sample", 0) < 15, snitch=now - e.snitch_at < 60)
+
+
+def api(e, path, qs):
+    s = e.s
+    if path == "/api/state":
+        return state(e)
+    if path == "/api/findings":
+        out = s.q("""SELECT f.*, r.city, r.cc, r.org, r.ip, r.near, a.path,
+            (SELECT host FROM hosts h WHERE h.app=f.app AND h.remote=f.remote ORDER BY last DESC LIMIT 1) host FROM findings f LEFT JOIN remotes r USING(remote) LEFT JOIN apps a ON a.app=f.app
+            ORDER BY f.status='open' DESC, f.level='danger' DESC, f.last DESC LIMIT 200""")
+        for f in out:
+            if f["status"] == "open":
+                f["signer"] = signer(f["path"])[1] if f["path"] and f["kind"] not in ("new-app", "startup") else ""
+                f["todo"] = todo(f); f["expected"] = expected(f["kind"], f["value"])
+        return out
+    if path == "/api/apps":
+        week = int(time.time()) - 7 * 86400
+        apps = s.q("""SELECT f.app, a.path, a.first, SUM(f.bout) o, SUM(f.bin) i, SUM(f.conns) c, SUM(f.denied) d, MAX(f.minute) last
+            FROM flows f LEFT JOIN apps a USING(app) WHERE f.minute>=? GROUP BY f.app ORDER BY o DESC LIMIT 100""", week)
+        for a in apps:
+            a["places"] = s.q("""SELECT r.org, r.near, CASE WHEN r.near THEN '' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i FROM flows f JOIN remotes r USING(remote)
+                WHERE f.app=? AND f.minute>=? GROUP BY 1,2,3 ORDER BY o DESC LIMIT 12""", a["app"], week)
+            a["about"] = about(a["app"], a["path"])
+        return apps
+    if path == "/api/device":
+        d = (qs.get("name") or [""])[0]
+        if d not in names(e): return None
+        after = (qs.get("after") or [""])[0]
+        return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None)
+    if path == "/api/away":
+        return e.away.view()
+    if path == "/api/days":
+        return days(s)
+    if path == "/api/week":
+        return recap(s)
+    if path == "/api/day":
+        a = (qs.get("at") or [""])[0]
+        return one_day(e, int(a)) if re.fullmatch(r"[0-9]{1,11}", a) else None
+    if path == "/api/search":
+        return search(s, (qs.get("q") or [""])[0])
+    if path == "/api/access":
+        return e.access.view()
+    if path == "/api/explain":
+        w = subject(e, (qs.get("app") or [""])[0], (qs.get("org") or [""])[0], (qs.get("finding") or [""])[0])
+        return explain.view(e, *w) if w else None
+    if path == "/api/lists":
+        return dict(feeds=e.feeds.status, checked=s.q("SELECT COUNT(*) n FROM remotes")[0]["n"],
+                    hits=s.q("SELECT COUNT(*) n FROM findings WHERE kind='malware'")[0]["n"])
+    if path == "/api/replay":
+        a = (qs.get("at") or [""])[0]; a = int(a) if re.fullmatch(r"[0-9]{1,11}", a) else int(time.time()) - 86400
+        return s.q("""SELECT f.minute t, f.app, r.lat, r.lon, r.near, r.cc, r.city, r.org, SUM(f.bout) out, SUM(f.bin) "in", SUM(f.denied) denied, EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote) bad
+            FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND f.minute<? AND r.lat IS NOT NULL GROUP BY f.minute/300, f.app, r.cc, r.city, r.near ORDER BY 1 LIMIT 20000""", a, a + 86400 + 60)
+    if path == "/api/cities":
+        return cities(e, (qs.get("q") or [""])[0])
+    return None
+
+
+def names(e): return [d["name"] for d in e.devices.view()][1:]
+
+
+def subject(e, app, org, finding):
+    """What the page may ask about: only an app or a finding this Mac recorded, never free text."""
+    if finding:
+        f = e.s.q("SELECT f.kind, f.app, f.value, f.why, f.remote, f.detail, r.org FROM findings f LEFT JOIN remotes r USING(remote) WHERE f.id=?", int(finding) if str(finding).isdigit() else -1)
+        return (f[0]["app"], f[0]["org"] or "", f[0]) if f else None
+    known = e.s.q("SELECT 1 FROM flows f JOIN remotes r USING(remote) WHERE f.app=? AND r.org=? LIMIT 1", str(app), str(org))
+    return (app, org) if known else None
+
+
+_cities = []
+
+
+def cities(e, q):
+    q = q.strip().lower()
+    if len(q) < 3:
+        return []
+    t = e.geo.city
+    if not _cities:                      # one long text of names and their numbers, read once: a list of places would take 20 times the memory
+        seen, text = set(), io.StringIO(); text.write("\n")
+        for i in range(len(t.offsets) - 1):
+            v = t.value(i); name = v[2].split(" (")[0]; k = hash((v[0], v[1], name))
+            if name and k not in seen: seen.add(k); text.write(f"{name.lower()}\t{i}\n")
+        _cities.append(text.getvalue())
+    hit = [(m[1], int(m[2])) for m in re.finditer("\n(" + re.escape(q) + "[^\t\n]*)\t(\\d+)(?=\n)", _cities[0])]
+    hit.sort(key=lambda c: (c[0] != q, len(c[0])))
+    return [dict(label=v[2].split(" (")[0], region=v[1], cc=v[0], lat=v[3], lon=v[4]) for v in (t.value(i) for _, i in hit[:8])]
+
+
+COMPANION = os.path.join(ROOT, "Mac Watch.app/Contents/MacOS/MacWatch")
+
+
+def secret(path=None):
+    """The key to this page, in a file only this account can read. Without it any program or other account on this Mac could read your history from the port."""
+    path = path or os.path.join(DATA, "key")
+    try:
+        with open(path) as f: k = f.read().strip()
+        if len(k) >= 32: return k
+    except OSError: pass
+    k = secrets.token_urlsafe(32)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as f: f.write(k)
+    os.chmod(path, 0o600)
+    return k
+
+
+def sign(key, text): return hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def ticket(key, at=None):
+    """What 'mac-watch' puts in the address it opens. Works once, for a minute, so the key itself never shows in a browser's history or a list of running programs."""
+    at = f"{int(at or time.time())}-{secrets.token_hex(6)}"
+    return at + "." + sign(key, at)
+
+
+def phone_path(key):
+    """Tailscale adds this to every request from your devices. It never reaches the phone, and it is not the key itself."""
+    return "/" + hashlib.sha256(("phone " + key).encode()).hexdigest()[:40]
+
+
+def caller(port):
+    """The program at the other end of a connection from this Mac, if it runs under your own account."""
+    try: t = subprocess.run(["/usr/sbin/netstat", "-anvW", "-p", "tcp"], capture_output=True, text=True, errors="replace", timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired): return ""
+    for line in t.splitlines():
+        p = line.split()
+        if len(p) > 10 and p[3] == f"127.0.0.1.{port}" and p[10].rpartition(":")[2].isdigit():
+            pid = int(p[10].rpartition(":")[2]); return real_path(pid) if owner(pid) == os.getuid() else ""
+    return ""
+
+
+def own_browser(path):
+    """Your browsers open this page without any step. Safari does its loading through a part of macOS, and Claude has a browser built in."""
+    return is_browser(path) or path.startswith("/Applications/Claude.app/") or path.startswith("/System/") and path.endswith("/com.apple.WebKit.Networking")
+
+
+def left(sock):
+    """True when the other side already hung up."""
+    try: return bool(select.select([sock], [], [], 0)[0]) and sock.recv(1, socket.MSG_PEEK) == b""
+    except OSError: return True
+
+
+def serve(e, hub, port, key=None, who=caller):
+    allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}; key = key or secret(); inside = phone_path(key)
+    used, pass_ = set(), sign(key, "browser")       # what a browser keeps is not the key itself: it opens this page and nothing else
+    keep = f"mac_watch={pass_}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=34560000"
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+
+        def send(self, code, body, kind="application/json"):
+            if not isinstance(body, bytes):
+                body = json.dumps(body, separators=(",", ":")).encode()
+            self.send_response(code)
+            for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("Content-Security-Policy", CSP),
+                         ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cross-Origin-Resource-Policy", "same-origin")):
+                self.send_header(k, v)
+            if getattr(self, "welcome", False): self.welcome = False; self.send_header("Set-Cookie", keep)
+            self.end_headers(); self.wfile.write(body)
+
+        def unlocked(self):
+            """Your phone comes in through Tailscale's private path. A browser of yours on this Mac is let in and remembered. Other programs, accounts and websites are not."""
+            if self.phone: return True
+            m = re.search(r"(?:^|;\s*)mac_watch=([\w-]+)", self.headers.get("Cookie") or "")
+            if m and hmac.compare_digest(m[1], pass_): return True
+            if self.headers.get("Sec-Fetch-Site") == "same-origin" and own_browser(who(self.client_address[1])): self.welcome = True; return True
+            self.send(401, {"error": "locked"}); return False
+
+        def ours(self):                  # stops other websites reaching in through the browser
+            self.phone = False
+            host, phone = self.headers.get("Host"), e.s.get("phone")
+            if phone and host and host in (phone["host"], phone["host"].split(".")[0]):      # Tailscale names the person; only the owner may look
+                self.phone = ok = self.headers.get("Tailscale-User-Login") == phone["user"] and hmac.compare_digest(self.path[:len(inside) + 1].encode(), (inside + "/").encode())
+                if ok: self.path = self.path[len(inside):]
+                self.origin = "http://" + host              # plain inside Tailscale's own encrypted tunnel
+            else:
+                ok = host in allowed and "Tailscale-User-Login" not in self.headers
+                self.origin = "http://" + (host or "")
+            if not ok:
+                self.close_connection = True; self.send(403, {"error": "wrong host"}); return False
+            return True
+
+        def do_GET(self):
+            if not self.ours(): return
+            u = urlparse(self.path)
+            if u.path == "/" and u.query.startswith("open=") and not self.phone:
+                t = u.query[5:]; at, _, proof = t.partition("."); m = re.fullmatch(r"([0-9]{1,12})-[0-9a-f]{12}", at)
+                good = m and abs(time.time() - int(m[1])) < 60 and hmac.compare_digest(proof.encode(), sign(key, at).encode()) and t not in used
+                if good: used.add(t)
+                else:                                             # opened again from the history: the page itself says what to do
+                    self.send_response(303); self.send_header("Location", "/"); self.send_header("Content-Length", "0"); return self.end_headers()
+                self.send_response(303); self.send_header("Location", "/"); self.send_header("Set-Cookie", keep)
+                self.send_header("Cache-Control", "no-store"); self.send_header("Referrer-Policy", "no-referrer"); self.send_header("Content-Length", "0"); return self.end_headers()
+            if u.path in FILES:
+                if u.path == "/app.js" and self.phone: e.s.set("pages", {**(e.s.get("pages") or {}), (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()[:45]: edition()})      # which version each of your devices has
+                fn, kind = FILES[u.path]
+                with open(os.path.join(WEB, fn), "rb") as f:
+                    return self.send(200, f.read(), kind)
+            if not self.unlocked(): return
+            if u.path == "/api/live":
+                return self.live()
+            r = api(e, u.path, parse_qs(u.query))
+            self.send(404, {"error": "not found"}) if r is None else self.send(200, r)
+
+        def live(self):
+            q = queue.Queue(200)
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close"); self.end_headers(); self.close_connection = True
+            with hub.lock: hub.clients.add(q)
+            try:
+                while not getattr(q, "left", False):
+                    try: self.wfile.write(f"data: {q.get(timeout=15)}\n\n".encode())
+                    except queue.Empty: self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+            except OSError: pass
+            finally:
+                with hub.lock: hub.clients.discard(q)
+
+        def trusted(self): return self.headers.get("X-Mac-Watch") == "1" and self.headers.get("Origin") == self.origin
+
+        def do_POST(self):
+            if not self.ours(): return
+            n = int(self.headers.get("Content-Length") or 0)
+            u = urlparse(self.path); report = u.path == "/api/device"
+            if n > (phone.LIMIT if report else 4096) or (report and not self.trusted()): self.close_connection = True; return self.send(413, {"error": "too large"})
+            raw = self.rfile.read(n)
+            if not self.trusted():
+                return self.send(403, {"error": "not from this page"})
+            notify = self.path == "/api/notify" and self.headers.get("Host") in allowed      # the companion app on this Mac, never a phone
+            if notify:
+                if not getattr(self, "companion", False): self.companion = who(self.client_address[1]) == COMPANION      # once per connection
+                if not self.companion: return self.send(403, {"error": "not the companion app"})
+            elif not self.unlocked(): return
+            if report:
+                d = (parse_qs(u.query).get("name") or [""])[0]
+                return self.send(200, phone.save(e, d, raw)) if d in names(e) else self.send(400, {"error": "bad request"})
+            try:
+                b = json.loads(raw)
+                if notify:
+                    e.alerts, e.alerts_at = bool(b.get("allowed")), time.time()
+                    if not e.alerts: return self.send(200, [])
+                    out, mark = e.waiting_notices(); arrived = False
+                    try:
+                        if not left(self.connection): self.send(200, out); arrived = True       # it gives up after 3 seconds, and then must get them again
+                        else: self.close_connection = True
+                    finally: mark(arrived)
+                    return
+                if self.path == "/api/explain":
+                    w = subject(e, b.get("app", ""), b.get("org", ""), b.get("finding", ""))
+                    return self.send(200, explain.ask(e, *w)) if w else self.send(400, {"error": "bad request"})
+                if self.path == "/api/exit": return self.send(200, offer_exit(b.get("on") is True))
+                if self.path == "/api/finding" and b["status"] in ("open", "normal", "done"):
+                    e.answer(int(b["id"]), b["status"])
+                elif self.path == "/api/home" and "lat" in b and -90 <= float(b["lat"]) <= 90 and -180 <= float(b["lon"]) <= 180:
+                    e.set_home(b["lat"], b["lon"], b["label"])
+                elif self.path == "/api/home" and b.get("auto") is True:
+                    e.home["fixed"] = False; e.s.set("home", e.home)
+                    try: os.utime(os.path.join(ROOT, "data", "location.json"))      # makes the reader take it again
+                    except OSError: pass
+                else: return self.send(400, {"error": "bad request"})
+            except (ValueError, KeyError, TypeError): return self.send(400, {"error": "bad request"})
+            self.send(200, {"ok": True})
+
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 128          # Python lets 5 wait. When several pages open at once the others would hang for seconds
+        def handle_error(self, request, address):
+            import sys
+            if not isinstance(sys.exc_info()[1], ConnectionError): super().handle_error(request, address)      # a closed tab is not an error
+
+    srv = Server(("127.0.0.1", port), H); srv.daemon_threads = True
+    return srv
