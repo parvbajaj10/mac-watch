@@ -61,3 +61,4 @@ h1{font-size:15px}#big{font-size:68px;font-weight:600;letter-spacing:-.05em;marg
 .noglobe{position:fixed;left:0;right:0;top:46%;text-align:center;padding:0 24px;opacity:.6;font-size:14px;pointer-events:none;z-index:0}
 .ups{margin-bottom:10px}.ups table button{padding:5px 10px;font-size:12px}.ups+button,.ups+p+button{margin:0 8px 14px 0}#pane h4{margin:18px 0 8px;font-size:13px;font-weight:600}.item .warn,#pane>p.warn{overflow-wrap:anywhere}
 .ups button{white-space:nowrap;word-break:normal;overflow-wrap:normal}#pane .ups td:first-child{overflow-wrap:break-word;word-break:normal;min-width:0}#pane .ups td:first-child:not(:last-child){width:30%}.ups td:has(button){width:1%}
+#pane .ups code{display:block;margin:0 0 16px;overflow-wrap:anywhere}
