@@ -942,12 +942,11 @@ class Updating(unittest.TestCase):
 
     def test_versions(self):
         for a, b, r in (("1.2", "1.10", 1), ("1.10", "1.2", 0), ("2.0", "2.0.0", 0), ("3.0.20", "3.0.24", 1), ("26.1,123", "26.1", 0), ("", "1", 0), ("1.0", "latest", 0), ("4.0.0.1", "4.0.0.2", 1)): self.assertEqual(U.older(a, b), bool(r), (a, b))
-        self.assertTrue(U.trial("2.0rc1")); self.assertTrue(U.trial("2.0.0-beta.1")); self.assertFalse(U.trial("2.0.1"))
 
     def test_first_safe_version(self):
         v = lambda *f, name="pillow", kind="ECOSYSTEM": dict(affected=[dict(package=dict(name=name), ranges=[dict(type=kind, events=[dict(introduced="0"), *[dict(fixed=x) for x in f]])])])
         self.assertEqual(U.fix("Pillow", "9.3.0", v("8.1", "10.0.1", "11.0")), "10.0.1"); self.assertIsNone(U.fix("Pillow", "12.0", v("10.0.1")))
-        self.assertEqual(U.fix("Pillow", "9.3.0", v("10.0rc1", "10.0")), "10.0"); self.assertIsNone(U.fix("Pillow", "9.3.0", v("abc123", kind="GIT"))); self.assertIsNone(U.fix("Pillow", "9.3.0", v("10", name="other")))
+        self.assertEqual(U.fix("Pillow", "9.3.0", v("10.0rc1", "10.0")), "10.0"); self.assertEqual([U.fix("Pillow", "9.3.0", v(x)) for x in ("26.10.0rc1", "2.0.0-beta.1", "10.0.dev3", "10.1")], ["26.10.0", None, "10.0", "10.1"]); self.assertIsNone(U.fix("Pillow", "9.3.0", v("abc123", kind="GIT"))); self.assertIsNone(U.fix("Pillow", "9.3.0", v("10", name="other")))
 
     def test_judges_a_scan(self):
         r = dict(results=[dict(source=dict(path="/a"), packages=[
@@ -981,13 +980,15 @@ class Updating(unittest.TestCase):
 
     def test_brand_new_versions_wait(self):
         e, clock, u = self.make(); brew = lambda new: lambda *a, **k: (0, json.dumps(dict(formulae=[dict(name="jq", installed_versions=["1.0"], current_version=new, pinned=False), dict(name="held", installed_versions=["1"], current_version="2", pinned=True)], casks=[])), "")
-        with_brew = U.tool; U.tool = lambda n: "/x/" + n
+        with_brew = U.tool; U.tool = lambda n: "/x/" + n; calm = lambda w: dict(jq=[["jq"], []]) if w == "jumps" else []
         try:
-            u.light(brew("1.1"), lambda w: []); self.assertEqual(u.pick("*"), ["jq"])                                      # the first look is the starting point
-            clock[0] += 86400; u.light(brew("1.2"), lambda w: []); self.assertEqual(u.pick("*"), []); self.assertTrue(u.view()["brew"][0]["wait"])
+            u.light(brew("1.1"), calm); self.assertEqual(u.pick("*"), ["jq"])                                      # the first look is the starting point
+            clock[0] += 86400; u.light(brew("1.2"), calm); self.assertEqual(u.pick("*"), []); self.assertTrue(u.view()["brew"][0]["wait"])
             u.state["holes"] = dict(jq=dict(n=1, worst=9.5, exploited=["CVE-1"])); self.assertEqual(u.pick("*holes"), ["jq"]); u.state["holes"] = {}      # a hole under attack does not wait
-            clock[0] += 3 * 86400; u.light(brew("1.2"), lambda w: []); self.assertEqual(u.pick("*"), ["jq"])
-            def offline(w): raise OSError("no internet")
+            clock[0] += 3 * 86400; u.light(brew("1.2"), calm); self.assertEqual(u.pick("*"), ["jq"])
+            def offline(w):
+                if w == "jumps": return dict(jq=[["jq"], []])
+                raise OSError("no internet")
             u.state["apps"] = [dict(name="A", path="/bin", token="a", have="1", new="2", web=False)]; u.light(brew("1.2"), offline); self.assertEqual([a["name"] for a in u.state["apps"]], ["A"]); self.assertIn("no internet", u.view()["errors"]["apps"])
         finally: U.tool = with_brew
 
@@ -999,16 +1000,16 @@ class Updating(unittest.TestCase):
         u.state["packages"] = place(hole(name="evil", evil=True)); u.state["brew"] = []; u.tell(); self.assertEqual(F(), ["evil"]); self.assertEqual(F("over"), ["brotli", "jq"]); self.assertEqual(e.waiting_notices()[0][0]["title"], "A malicious package is on this Mac")
 
     def test_buttons_take_only_what_was_found(self):
-        ran = []; start = lambda a, **k: ran.append(a); e, clock, u = self.make(brew=[dict(name="jq", have="1", new="2", since=0)], apps=[dict(name="Fox", path="/Applications/Fox.app", token="fox", have="1", new="2", web=True, brew=True, since=0)], packages=dict(places=[dict(kind="project", name="site", path="", holes=[dict(name="ws", to="2")]), dict(kind="python", name="env", path="/v", holes=[dict(name=n, to="2") for n in ("a", "b")])]))
+        ran = []; start = lambda a, **k: ran.append(a); e, clock, u = self.make(brew=[dict(name="jq", have="1", new="2", since=0)], apps=[dict(name="Fox", path="/Applications/Fox.app", token="fox", have="1", new="2", web=True, brew=True, since=0)], packages=dict(places=[dict(kind="project", name="site", path="", holes=[dict(name="ws", to="2")]), dict(kind="python", name="env", path="/v", holes=[dict(name="a", have="2.1", to="2.2"), dict(name="b", have="1.9", to="2.0")])]))
         for what, name in (("brew", "jq; rm -rf /"), ("brew", "--force"), ("brew", "wget"), ("python", "site"), ("project", "site"), ("python", "env|other"), ("npm", "env"), ("npm", "x"), ("open", "/bin/sh"), ("cask", "nope"), ("shell", "ls"), ("", "")): self.assertFalse(u.click(what, name, start), (what, name))
         self.assertEqual((ran, u.queue.qsize()), ([], 0)); self.assertTrue(u.click("brew", "jq", start)); self.assertTrue(u.click("brew", "jq", start)); self.assertEqual(u.queue.qsize(), 1)      # a second click while it waits changes nothing
-        self.assertTrue(u.click("python", "env|b", start)); self.assertEqual([h["name"] for h in u.place("python", "env|b")["holes"]], ["b"]); self.assertEqual(len(u.place("python", "env")["holes"]), 2)
+        self.assertTrue(u.click("python", "env|b", start)); self.assertEqual([h["name"] for h in u.place("python", "env|b")["holes"]], ["b"]); self.assertEqual([h["name"] for h in u.place("python", "env")["holes"]], ["a"])
         self.assertTrue(u.click("open", "Fox", start)); self.assertEqual(ran, [["/usr/bin/open", "/Applications/Fox.app"]])
 
     def test_homebrew_update_and_its_failure(self):
-        e, clock, u = self.make(brew=[dict(name=n, have="1", new="2", since=0) for n in ("jq", "wget")], holes=dict(jq=dict(n=2, worst=8, exploited=[]))); calls = []
+        e, clock, u = self.make(brew=[dict(name=n, have="1", new="2", since=0, big=[]) for n in ("jq", "wget")] + [dict(name="ffmpeg", have="7", new="9", since=0, big=["ffmpeg 7 to 9"]), dict(name="odd", have="1", new="2", since=0)], holes=dict(jq=dict(n=2, worst=8, exploited=[]))); calls = []
         def go(*a, **k): calls.append(a[1:]); return (0, json.dumps(dict(formulae=[dict(name="wget", installed_versions=["1"], current_version="2", pinned=False)], casks=[])), "") if a[1] == "outdated" else (1, "", "Warning: x\nError: wget did not build\n") if a[1] == "upgrade" else (0, "", "")
-        old, U.tool, ask, U.ask = U.tool, lambda n: "/x/" + n, U.ask, lambda w: []
+        old, U.tool, ask, U.ask = U.tool, lambda n: "/x/" + n, U.ask, lambda w: {}
         try: u.jobs["brew:*"] = {}; u.work("brew:*", "brew", "*", go)
         finally: U.tool, U.ask = old, ask
         self.assertIn(("upgrade", "--formula", "jq", "wget"), calls); j = u.jobs["brew:*"]; self.assertEqual(j["state"], "failed"); self.assertIn("1 updated, 1 not: wget. Error: wget did not build", j["text"]); self.assertEqual(u.state["holes"], {})
@@ -1024,8 +1025,106 @@ class Updating(unittest.TestCase):
                 if "==" in x: k, v = x.split("=="); have[k] = v
             if "picky==2" in a: have["extra"] = "1"
             return 0, "", ""
-        said = []; self.assertEqual(U.repair("py", [("good", "2", None), ("picky", "2", None)], said.append, pip), (1, ["picky"])); self.assertEqual(have, dict(good="2", picky="1", friend="1")); self.assertEqual(said, ["good, 1 of 2", "picky, 2 of 2"])
-        have["friend"] = "1"; self.assertEqual(U.repair("py", [("good", "9", "3"), ("picky", "2", "1.5")], said.append, lambda *a, **k: pip(*a, **k) if "picky==1.5" not in a and have["picky"] != "1.5" else (have.__setitem__("picky", "1.5"), (0, "always broken\n" if a[3] == "check" else "".join(f"{k}=={v}\n" for k, v in have.items()), ""))[1]), (2, [])); self.assertEqual((have["good"], have["picky"]), ("9", "1.5"))          # the clean version does not fit, the smaller step does
+        said = []; self.assertEqual(U.repair("py", [("good", "2", None), ("picky", "2", None)], said.append, pip, lambda n, v: False), (1, ["picky"], [])); self.assertEqual(have, dict(good="2", picky="1", friend="1")); self.assertEqual(said, ["good, 1 of 2", "picky, 2 of 2"])
+        have.update(good="1", picky="1"); self.assertEqual(U.repair("py", [("picky", "2", None), ("good", "2", None)], said.append, pip, lambda n, v: False), (1, ["picky"], [])); self.assertEqual(have["good"], "2")          # goes on after putting one back
+        have["friend"] = "1"; self.assertEqual(U.repair("py", [("good", "9", "3"), ("picky", "2", "1.5")], said.append, lambda *a, **k: pip(*a, **k) if "picky==1.5" not in a and have["picky"] != "1.5" else (have.__setitem__("picky", "1.5"), (0, "always broken\n" if a[3] == "check" else "".join(f"{k}=={v}\n" for k, v in have.items()), ""))[1], lambda n, v: False), (2, [], [])); self.assertEqual((have["good"], have["picky"]), ("9", "1.5"))          # the clean version does not fit, the smaller step does
+
+
+    def test_waits_for_new_python_versions_but_not_under_attack(self):
+        have = dict(a="1", b="1"); ran = []
+        def pip(*a, **k):
+            a = a[3:]
+            if a[0] == "list": return 0, "".join(f"{k}=={v}\n" for k, v in have.items()), ""
+            if a[0] == "install": ran.append(a[-1]); n, v = a[-1].split("=="); have[n] = v
+            return 0, "", ""
+        self.assertEqual(U.repair("py", [("a", "3", None), ("b", "3", "2")], lambda t: 0, pip, lambda n, v: v == "3"), (1, [], ["a"])); self.assertEqual(ran, ["b==2"])
+        day = lambda ago: dict(urls=[dict(upload_time_iso_8601=time.strftime("%Y-%m-%dT%H:%M:%S.123456Z", time.gmtime(time.time() - ago * 86400)))])
+        self.assertTrue(U.young("a", "1", lambda *a: day(2))); self.assertFalse(U.young("a", "1", lambda *a: day(4))); self.assertTrue(U.young("a", "1", lambda *a: {})); self.assertTrue(U.young("a", "1", lambda *a: dict(urls=[])))
+        def gone(*a): raise urllib.error.HTTPError("x", 404, "", {}, None)
+        self.assertFalse(U.young("a", "1", gone)); self.assertTrue(U.leap("2.3.3+abc", "2.3.4")); self.assertTrue(U.leap("2.3.3+abc", "2.3.4", True))
+
+    def test_broken_environment_changes_nothing(self):
+        ran = []
+        def dead(*a, **k): ran.append(a[3]); return 127, "", "No such file"
+        with self.assertRaisesRegex(RuntimeError, "Nothing was changed"): U.repair("py", [("a", "2", None)], lambda t: 0, dead, lambda n, v: False)
+        self.assertNotIn("install", ran)
+
+    def test_missing_tools_prove_nothing(self):
+        e, clock, u = self.make(packages=dict(checked=3, places=[dict(kind="python", name="env", path="/v", holes=[dict(name="x", have="1", to="2", n=1, worst=9, left=0, exploited=["CVE-1"], evil=False)])])); u.tell(); old = U.tool
+        try:
+            U.tool = lambda n: None; u.deep(lambda w: self.fail("nothing to run")); self.assertEqual(e.s.q("SELECT status FROM findings")[0]["status"], "open"); self.assertTrue(u.state["deep_at"])
+            u.light(lambda *a, **k: self.fail("no Homebrew"), lambda w: []); self.assertEqual(u.view()["brew"], []); self.assertEqual(u.pick("*"), []); self.assertFalse(u.click("brew", "*")); self.assertFalse(u.click("cask", "*"))
+            U.tool = lambda n: "/x/" + n
+            def bad(w): raise RuntimeError("no internet")
+            at = u.state["deep_at"]; clock[0] += 9
+            with self.assertRaises(RuntimeError): u.deep(bad)
+            self.assertEqual(u.state["deep_at"], at); u.deep(lambda w: bad(w) if w == "brew" else dict(checked=1, places=[])); self.assertEqual(u.state["deep_at"], at); self.assertIn("no internet", u.view()["errors"]["brew"]); self.assertEqual(e.s.q("SELECT status FROM findings")[0]["status"], "over")
+        finally: U.tool = old
+
+    def test_first_look_without_internet(self):
+        e, clock, u = self.make(); old, U.tool = U.tool, lambda n: None; app = lambda v: [dict(name="A", path="/bin", token="a", have="1", new=v, web=False)]
+        def off(w): raise OSError("offline")
+        try:
+            u.light(None, off); clock[0] += 86400; u.light(None, lambda w: app("2")); self.assertFalse(u.view()["apps"][0]["wait"]); clock[0] += 86400; u.light(None, lambda w: app("3")); self.assertTrue(u.view()["apps"][0]["wait"])
+        finally: U.tool = old
+
+    def test_restart_in_the_middle(self):
+        e, clock, u = self.make(); u.save(doing="brew:jq", light_at=5, deep_at=5); v = U.Updates(e); self.assertIn("restart", v.view()["jobs"]["brew:jq"]["text"]); self.assertEqual((v.state["doing"], v.state["light_at"]), ("", 0)); self.assertEqual(U.Updates(e).jobs, {})
+
+    def test_new_main_versions_are_left_out(self):
+        for a, b, strict, r in (("7.1_5", "9.1", 0, 1), ("7.1", "7.9", 0, 0), ("0.62", "0.77", 0, 0), ("0.62", "0.77", 1, 1), ("0.62.1", "0.62.9", 1, 0), ("1.2", "1.9", 1, 0), ("2", "2.0.1", 1, 0)): self.assertEqual(U.leap(a, b, bool(strict)), bool(r), (a, b))
+        o = lambda n, a, b: dict(name=n, installed_versions=[a], current_version=b); f = lambda n, *d: dict(name=n, dependencies=list(d), installed=[dict(runtime_dependencies=[dict(full_name="x/y/" + i) for i in d])])
+        j = U.jumps([o("jpeg", "3.2", "3.3"), o("ffmpeg", "7", "9"), o("jq", "1", "1.1"), o("tls", "3.6", "3.5"), o("web", "1.1", "1.2"), o("needsff", "1", "1.1"), dict(name="none", installed_versions=[], current_version="1")], [f("jpeg"), f("ffmpeg", "jpeg"), f("jq"), f("tls"), f("web", "tls"), f("needsff", "ffmpeg"), dict(name="loop", dependencies=["loop"], installed=[])])
+        ff = [["ffmpeg", "jpeg", "needsff"], ["ffmpeg 7 to 9"]]; self.assertEqual({k: v for k, v in j.items() if k != "tls"}, {"jpeg": ff, "ffmpeg": ff, "jq": [["jq"], []], "web": [["web"], []], "needsff": ff}); self.assertEqual(j["tls"][1], ["tls 3.6 back to 3.5"])
+        # a tool shares a library with one that would jump: the way FFmpeg broke once, on 29 December 2026
+        j = U.jumps([o("heif", "1.20", "1.23"), o("x265", "4.1", "4.4"), o("ffmpeg", "7", "9"), o("ca-certificates", "2026-1", "2027-1"), o("jq", "1", "2")], [f("heif", "x265", "ca-certificates"), f("x265"), f("ffmpeg", "x265"), f("ca-certificates"), f("jq", "ca-certificates")]); self.assertEqual(j["heif"], [["ca-certificates", "ffmpeg", "heif", "x265"], ["ffmpeg 7 to 9"]]); self.assertEqual(j["ca-certificates"], [["ca-certificates"], []]); self.assertEqual(U.jumps([], []), {})
+
+    def test_nothing_is_left_broken_after_an_update(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d); cell = f"{d}/Cellar"
+            for p in ("python@3.14/1/bin/python3", "python@3.15/1/bin/python3", "tool/1/bin/tool", "x265/2/lib/libx.2.dylib"): os.makedirs(os.path.dirname(f"{cell}/{p}")); open(f"{cell}/{p}", "w").close()
+            os.makedirs(d + "/bin"); os.makedirs(d + "/opt"); link = lambda v: (os.path.lexists(d + "/bin/python3") and os.remove(d + "/bin/python3"), os.symlink(f"../Cellar/python@{v}/1/bin/python3", d + "/bin/python3")); link("3.14"); open(d + "/bin/own", "w").close()
+            for n, v in (("python@3.14", 1), ("tool", 1), ("x265", 2)): os.symlink(f"../Cellar/{n}/{v}", f"{d}/opt/{n}")
+            self.assertEqual(U.commands(d), {"python3": "python@3.14"}); needs, ran = ["1"], []; old = U.run, U.tool, U.ask
+            def go(*a, **k):
+                ran.append(a[1:])
+                if a[1] == "upgrade": needs[0] = "9"; link("3.15")
+                if a[1] == "link": link("3.14")
+                return (0, json.dumps(dict(formulae=[], casks=[])), "") if a[1] == "outdated" else (0, "", "")
+            otool = lambda *a, **k: (0, "".join(f"{x}:\n\t{d}/opt/x265/lib/libx.{needs[0]}.dylib (compatibility version 1)\n\t/usr/lib/libSystem.B.dylib (x)\n" for x in a[2:] if x.endswith("/tool")), "")
+            e, clock, u = self.make(brew=[dict(name="heif", have="1", new="2", since=0, big=[], **{"with": ["heif", "x265"]})])
+            try:
+                U.run, U.tool, U.ask = otool, lambda n: d + "/bin/" + n, lambda w: {}; self.assertEqual(U.lost(d), {("tool", "libx.1.dylib")}); needs[0] = "2"; self.assertEqual(U.lost(d), set())
+                u.jobs["k"] = {}; u.work("k", "brew", "heif", go)
+            finally: U.run, U.tool, U.ask = old
+            self.assertIn(("upgrade", "--formula", "heif", "x265"), ran); self.assertIn(("link", "--overwrite", "python@3.14"), ran); self.assertEqual(U.commands(d)["python3"], "python@3.14"); self.assertEqual(u.jobs["k"]["state"], "failed"); self.assertIn("no longer start: tool.", u.jobs["k"]["text"])
+
+    def test_node_versions(self):
+        old = U.run
+        try:
+            U.run = lambda *a, **k: (1, json.dumps({"eslint": dict(current="9.7.0", latest="10.1.0"), "same": dict(current="2.0", latest="2.0")}), ""); self.assertEqual(U.newer("/x/npm"), {"eslint": ("9.7.0", "10.1.0")})
+            for bad in ("", "{}"): U.run = lambda *a, **k: (0, bad, ""); self.assertEqual(U.newer("/x/npm"), {})
+            for bad in ("npm error", '{"error": {"code": "EACCES"}}', "[]"): U.run = lambda *a, **k: (1, bad, ""); self.assertIsNone(U.newer("/x/npm"), bad)
+        finally: U.run = old
+        hole = [dict(name="x", have="1", to="2", n=1, worst=1, left=0, exploited=[], evil=False)]; e, clock, u = self.make(packages=dict(places=[dict(kind="npm", name=n, path="/x/npm", holes=hole, new=v) for n, v in (("eslint", ["9.7.0", "10.1.0"]), ("npm (nvm)", ["12.0.2", "12.2.3"]), ("stuck", None), ("odd", ["", "latest"]))])); self.assertEqual([p["leap"] for p in u.view()["places"]], [True, False, False, False])
+        ran = []; ask, U.ask = U.ask, lambda w: u.state["packages"]
+        try: u.jobs["k"] = {}; u.work("k", "npm", "npm (nvm)", lambda *a, **k: (ran.append(a), (0, "", ""))[1])
+        finally: U.ask = ask
+        self.assertEqual((ran[0][0], ran[0][-1]), ("/x/npm", "npm@12.2.3"))
+
+    def test_node_folder_of_the_administrator(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = d + "/lib/node_modules"; os.makedirs(root); os.makedirs(d + "/bin"); self.assertFalse(U.locked(root)); os.chmod(d + "/bin", 0o555); self.assertTrue(U.locked(root)); os.chmod(d + "/bin", 0o755)
+        hole = [dict(name="x", have="1", to="2", n=1, worst=1, left=0, exploited=[], evil=False)]; e, clock, u = self.make(packages=dict(places=[dict(kind="npm", name=n, path="/usr/local/bin/npm", holes=hole, new=["10.8.2", "10.9.11"], admin=a) for n, a in (("npm (/usr/local/bin)", True), ("npm", False))]))
+        self.assertEqual([p["command"] for p in u.view()["places"]], ["sudo -H /usr/local/bin/npm install -g npm@10.9.11", None]); self.assertIsNone(u.place("npm", "npm (/usr/local/bin)")); self.assertIsNotNone(u.place("npm", "npm"))
+        self.assertEqual(U.last("npm error code EACCES\nnpm error\nnpm error A complete log of this run can be found in: /x"), "npm error code EACCES")
+
+    def test_strange_answers(self):
+        for r in ({}, dict(findings=None), dict(findings=[])): self.assertEqual(U.holes(r, {}), {})
+        self.assertEqual(U.catalogue([dict(token="a", version="1", artifacts=[dict(app=None), "x", dict(zap=1), dict(app=[dict(target="B.app")])])]), {"B.app": ("a", "1")}); self.assertEqual(U.accounts("/nope"), set()); self.assertEqual(U.last(""), "No reason was given"); self.assertEqual(U.find("/nope", set()), ({}, {}))
+        self.assertEqual(U.run("/nope")[0], 127); self.assertEqual(U.run("/bin/sleep", "5", timeout=.2)[0], 124); self.assertEqual(U.numbers("v1.2.3-beta"), [1, 2, 3]); self.assertEqual(U.numbers(None), [])
 
 
 class Quiet(unittest.TestCase):
@@ -1038,6 +1137,11 @@ class Quiet(unittest.TestCase):
         log[0] = f"{day(0)}.123 Df backupd[1:2] [com.apple.TimeMachine:General] Completed backup: x\n"; clock[0] += 86400; w.check_backup(look); self.assertIs(w.backup["ok"], True)
         log[0] = ""; clock[0] += 11 * 86400; w.check_backup(look); self.assertEqual(F()[-1], ("old", "open")); self.assertIn("12 days", e.s.q("SELECT why FROM findings WHERE value='old'")[0]["why"])
         log[0] = f"{day(0)}.123 Df backupd[1:2] Backup completed\n"; clock[0] += 86400; w.check_backup(look); self.assertEqual(F()[-1], ("old", "over"))
+
+    def test_backup_messages_of_macos(self):
+        self.assertEqual(WA.disks("Name : A\nName : B b\n"), ["A", "B b"]); self.assertIsNone(WA.disks("")); self.assertIsNone(WA.disks("tmutil: error"))
+        t = lambda m: WA.ended(f"2026-12-29 02:00:00.1 Df backupd[1:2] [com.apple.TimeMachine:General] {m}"); [self.assertTrue(t(m), m) for m in ("Backup succeeded: x", "Backup Completed")]
+        for m in ("Backup Failed", "Completing backup", "Found incomplete backups ready for deletion: x", "Deleted incomplete backup 'x'", "Failed to delete incomplete backup", ""): self.assertEqual(t(m), 0, m)
 
     def test_backup_marked_as_expected_stays_quiet(self):
         e, clock = engine(1_800_000_000); w = WA.Watch(e); none = lambda *a, **k: "No destinations configured."; w.check_backup(none); e.answer(1, "normal"); w.check_backup(none); self.assertIsNone(w.backup["ok"]); self.assertEqual(e.s.q("SELECT status FROM findings")[0]["status"], "normal")
@@ -1053,13 +1157,23 @@ class Quiet(unittest.TestCase):
         e2, _ = engine(noon); e2.sample([row("Leaky", "8.8.8.8", bout=90_000_000)], noon, live=False); WA.Watch(e2).check_uploads(); self.assertFalse(e2.s.q("SELECT 1 FROM findings WHERE kind='upload'"))      # no history yet
 
     def test_keyboard(self):
-        e, clock = engine(1_800_000_000); w = WA.Watch(e); F = lambda: [(f["app"], f["level"]) for f in e.s.q("SELECT app, level FROM findings WHERE kind='keys' ORDER BY id")]; old = WA.signer; WA.signer = lambda p: ("apple" if p.startswith("/System") else "none" if "bad" in p else "developer", "Signed.")
+        e, clock = engine(1_800_000_000); w = WA.Watch(e); F = lambda: [(f["app"], f["level"]) for f in e.s.q("SELECT app, level FROM findings WHERE kind='keys' ORDER BY id")]; old = WA.signer; WA.signer = lambda p: ("apple" if p.startswith(("/System", "/usr")) else "none" if "bad" in p else "developer", "Signed.")
+        see = lambda *p: w.check_keys(lambda: {x if isinstance(x, tuple) else (x, "") for x in p})
         try:
-            w.check_keys(lambda: None); w.check_keys(lambda: {"/Applications/Keys.app/x", "/System/Siri"}); self.assertEqual((F(), w.typing), ([], ["Keys"]))
-            clock[0] += 86400; w.check_keys(lambda: {"/Applications/Two.app/x"}); self.assertEqual(F(), []); w.check_keys(lambda: {"/tmp/bad"}); self.assertEqual(F(), [("bad", "danger")])
-            clock[0] += 3 * 86400; w.check_keys(lambda: {"/Applications/Keys.app/x", "/Applications/Late.app/x"}); w.check_keys(lambda: {"/Applications/Late.app/x"}); self.assertEqual(F(), [("bad", "danger"), ("Late", "look")])
+            w.check_keys(lambda: None); see("/Applications/Keys.app/x", "/System/Siri"); self.assertEqual((F(), w.typing), ([], ["Keys"]))
+            clock[0] += 86400; see("/Applications/Two.app/x"); self.assertEqual(F(), []); see("/tmp/bad"); self.assertEqual(F(), [("bad", "danger")])
+            clock[0] += 3 * 86400; see("/Applications/Keys.app/x", "/Applications/Late.app/x"); see("/Applications/Late.app/x"); self.assertEqual(F(), [("bad", "danger"), ("Late", "look")])
+            see(); self.assertEqual(w.typing, [])
         finally: WA.signer = old
-        self.assertIsInstance(WA.listeners(), set)
+        got = WA.listeners(); self.assertIsInstance(got, set); self.assertTrue(all(len(x) == 2 for x in got))
+
+    def test_a_script_that_reads_keys_is_not_apple(self):
+        e, clock = engine(1_800_000_000); w = WA.Watch(e); old = WA.signer; WA.signer = lambda p: ("apple", "Part of macOS.")
+        try:
+            for f in ("/tmp/a.py", "/tmp/a.py", "/tmp/b.py"): w.check_keys(lambda: {("/usr/bin/python3", f)})
+        finally: WA.signer = old
+        r = e.s.q("SELECT app, level, detail FROM findings WHERE kind='keys' ORDER BY id"); self.assertEqual([(x["level"], x["detail"]) for x in r], [("danger", "/tmp/a.py"), ("danger", "/tmp/b.py")]); self.assertIn("running a.py", r[0]["app"])
+        for args, want in (("python3 /tmp/a.py --password x", "/tmp/a.py"), ("python3 -u /tmp/a.py -c y", "/tmp/a.py"), ("python3 -c secret", "something typed in directly"), ("osascript -e secret", "something typed in directly"), ("python3", "something typed in directly"), ("", "something typed in directly"), (None, "something typed in directly")): self.assertEqual(WA.script(1, lambda *a: args), want, args)
 
     def test_new_locations(self):
         import io as I, tempfile

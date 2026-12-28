@@ -2,6 +2,7 @@
 import ctypes, gzip, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 from datetime import datetime
 from .apps import is_browser, signer
+from .access import INLINE, runner
 from .engine import GENERAL, TOOLBOX
 from .explain import size
 from . import geo as G
@@ -47,7 +48,15 @@ def listeners():
     if cg.CGGetEventTapList(0, None, ctypes.byref(n)): return None
     room = n.value + 16; taps = (Tap * room)()
     if cg.CGGetEventTapList(room, taps, ctypes.byref(n)): return None
-    return {p for t in taps[:min(n.value, room)] if t.on and t.events & (1 << 10 | 1 << 11) for p in [real_path(t.pid)] if p}
+    return {(p, script(t.pid) if runner(p) else "") for t in taps[:min(n.value, room)] if t.on and t.events & (1 << 10 | 1 << 11) for p in [real_path(t.pid)] if p}
+
+
+def script(pid, look=output):
+    """Which script a shell or Python runs. Only its file, never what was typed after it."""
+    for p in (look("/bin/ps", "-ww", "-o", "args=", "-p", str(pid)) or "").split()[1:]:
+        if p in INLINE: break
+        if not p.startswith("-"): return p
+    return "something typed in directly"
 
 
 class Watch:
@@ -89,13 +98,14 @@ class Watch:
         found = look()
         if found is None: return
         s, now = self.e.s, int(self.e.now()); known = s.get("typing"); new = dict(known or {"": now}); rows = []
-        for path in sorted(found):
-            kind, who = signer(path)
+        for path, file in sorted(found):
+            kind, who = signer(path); app = self.e.known.name(path)
+            if file: kind, who, app = "script", "It runs a script, so what matters is which one.", f"{app} running {os.path.basename(file)}"      # Apple signed Python, not what it runs
             if kind == "apple": continue
-            app = self.e.known.name(path); rows.append(app)
+            rows.append(app)
             if app in new: continue
-            new[app] = now; bad = kind == "none" and not path.startswith(TOOLBOX)
-            if bad or now - new[""] > 3 * DAY: self.e.alert("keys", "danger" if bad else "look", app, app, f"{app} can now read everything you type. {who}", detail=path)
+            new[app] = now; bad = kind == "script" or kind == "none" and not path.startswith(TOOLBOX)
+            if bad or now - new[""] > 3 * DAY: self.e.alert("keys", "danger" if bad else "look", app, app, f"{app} can now read everything you type. {who}", detail=file or path)
         self.typing = sorted(set(rows), key=str.lower)
         if new != known: s.set("typing", new)
 
@@ -103,7 +113,8 @@ class Watch:
     def renew(self, now=None, get=urllib.request.urlopen, build=None):
         """Once a month, about 92 MB. The old list stays in use until the new one is complete."""
         s, month, raw = self.e.s, time.strftime("%Y-%m", time.localtime(now or time.time())), os.path.join(G.DATA, "raw")
-        have = s.get("geo_month") or time.strftime("%Y-%m", time.localtime(os.path.getmtime(os.path.join(raw, "city.csv.gz"))))
+        os.makedirs(raw, exist_ok=True); old = lambda n: os.path.join(raw, n + ".csv.gz")
+        have = s.get("geo_month") or (time.strftime("%Y-%m", time.localtime(os.path.getmtime(old("city")))) if os.path.exists(old("city")) else "")
         if have >= month: return False
         for n in ("asn", "city"):            # the small one first: early in the month neither is there yet
             part = os.path.join(raw, n + ".part")
@@ -114,7 +125,7 @@ class Watch:
                 raise
             with gzip.open(part) as f:
                 while f.read(1 << 22): pass          # a cut off download fails here
-            if os.path.getsize(part) < .7 * os.path.getsize(os.path.join(raw, n + ".csv.gz")): raise ValueError(f"The new {n} list looks incomplete, kept the old one")
+            if os.path.exists(old(n)) and os.path.getsize(part) < .7 * os.path.getsize(old(n)): raise ValueError(f"The new {n} list looks incomplete, kept the old one")
         if build: build()
         else:
             r = subprocess.run(["/usr/bin/nice", "-n", "15", sys.executable, "-m", "macwatch.geo", "new"], cwd=G.ROOT, capture_output=True, text=True, timeout=1800)

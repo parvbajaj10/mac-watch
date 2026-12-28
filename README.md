@@ -135,13 +135,15 @@ The Updates tab shows what is out of date on this Mac and which of it has known 
 - New versions are looked up every day, holes every week. Nothing is installed until you press Update. Only your own projects never get a button, because an update can break code.
 - You get an alert only for a hole that is used in real attacks (CISA's list) and has a fix, and at once for a package that is malware itself. The rest is a sorted list.
 - A version that is less than three days old waits, in case it was tampered with. A fix for a hole under attack does not wait.
+- The buttons for many at once only take updates in which nothing moves to a new main version, including everything that shares a library with them. Every other row says what else it would move.
+- After a Homebrew update it checks that every Homebrew tool still finds its libraries, and gives commands like `python3` back to the version you had.
 - If a Python update breaks another package, the old version is put back. Apps from Homebrew are updated in a Terminal window, because some ask for your password. Other apps update themselves; nothing is replaced for you.
 - Python, Node and projects need [OSV-Scanner](https://github.com/google/osv-scanner): `brew install osv-scanner`. It sends names and versions of public packages to osv.dev, nothing else. Desktop, Documents and Downloads are not searched, because macOS would ask for permission.
 
 ## Extra checks
 - No Time Machine backup, or none for ten days. Another way of backing up? Mark it as expected.
 - An app that sends over 25 MB in a day and three times its busiest day of the last two weeks. Browsers and developer tools are left out, and so is your home network. It needs a week of history first.
-- A new program that reads your key presses. The list of all of them is under Access. For the first three days only unsigned ones are reported.
+- A new program that reads your key presses. A script counts by its file, because Python itself is signed. The list of all of them is under Access. For the first three days only unsigned ones are reported.
 - While you were away: what was sent, who connected and what was used, after 30 minutes without a key press or mouse move.
 - An app whose developer changes or disappears. Must be seen twice, so an update in progress does not count.
 - A router replaced by another device in the middle of a connection.

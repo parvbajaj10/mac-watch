@@ -1,6 +1,6 @@
 """What is out of date on this Mac, and which of it has known security holes. Checks by itself, installs only what you click.
 Sent out: names and versions of public packages, to osv.dev. The heavy reading happens in a child process, so its memory is given back."""
-import glob, gzip, json, os, plistlib, queue, re, shlex, shutil, subprocess, sys, time, urllib.request
+import calendar, glob, gzip, json, os, plistlib, queue, re, shlex, shutil, subprocess, sys, time, urllib.error, urllib.request
 from .apps import is_browser
 from .geo import DATA, ROOT
 
@@ -8,17 +8,20 @@ HOME = os.path.expanduser("~")
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"      # holes that are used in real attacks
 CASKS = "https://formulae.brew.sh/api/cask.json"
 LATEST = "/Applications/Latest.app"
+NPM_CACHE = os.path.join(DATA, "npm")         # its own, because the usual one often has files that belong to the administrator
 WAIT = 3 * 86400            # a hijacked release is usually noticed within days, so a brand new version waits
 DAY, WEEK, RETRY = 86400, 7 * 86400, 6 * 3600
 LOCKS = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock", "Pipfile.lock", "Cargo.lock", "Gemfile.lock", "composer.lock", "go.mod"}
 SKIP = {"node_modules", "Library", "Applications", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public", "site-packages"}      # macOS would ask you before it lets anyone into Desktop, Documents and Downloads
+DATA_ONLY = {"ca-certificates", "xorgproto"}       # lists and headers, numbered by date
 RANK = {"CRITICAL": 9.5, "HIGH": 8, "MEDIUM": 5, "LOW": 2}
 
 
 def env():
     node = sorted(glob.glob(HOME + "/.nvm/versions/node/*/bin"), key=lambda p: numbers(p.split("/")[-2]))[-1:]
     return {**os.environ, "PATH": ":".join(["/opt/homebrew/bin", "/usr/local/bin", *node, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]), "HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_ANALYTICS": "1", "HOMEBREW_NO_ASK": "1",
-            "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_COLOR": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1", "NO_COLOR": "1"}
+            "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_COLOR": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1", "NO_COLOR": "1",
+            "npm_config_cache": NPM_CACHE}
 
 
 def tool(name): return shutil.which(name, path=env()["PATH"])
@@ -39,7 +42,7 @@ def run(*cmd, timeout=300, cwd=None):
 
 
 def last(text):
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    lines = [l.strip() for l in text.splitlines() if l.strip() and "complete log of this run" not in l and l.strip() != "npm error"]
     return next((l for l in reversed(lines) if re.match(r"(error|npm error)", l, re.I)), lines[-1] if lines else "No reason was given")[:300]
 
 
@@ -48,7 +51,6 @@ def numbers(v): return [int(x) for x in re.findall(r"\d+", re.split(r"[,+]", str
 def older(a, b):
     a, b = numbers(a), numbers(b); n = max(len(a), len(b))
     return bool(a and b) and a + [0] * (n - len(a)) < b + [0] * (n - len(b))
-def trial(v): return bool(re.search(r"\d[-._]?(a|b|c|rc|alpha|beta|dev|pre|canary|next)[-._]?\d*", str(v), re.I))
 def plain(n): return re.sub(r"[-_.]+", "-", n).lower()
 
 
@@ -149,8 +151,8 @@ def fix(name, have, vuln):
         for r in a.get("ranges", []):
             if r.get("type") == "GIT": continue
             for e in r.get("events", []):
-                f = e.get("fixed")
-                if f and older(have, f) and (best is None or older(f, best) or trial(best) and not trial(f)): best = f
+                f = re.sub(r"[-._]?(a|b|c|rc|alpha|beta|dev|pre)[-._]?\d*$", "", e.get("fixed") or "")        # fixed in a test version: take the finished one
+                if f and older(have, f) and (best is None or older(f, best)): best = f
     return best
 
 
@@ -172,11 +174,27 @@ def judge(result, kev):
     return {f: sorted(h, key=lambda x: (not x["evil"], not x["exploited"], -x["worst"], x["name"].lower())) for f, h in out.items()}
 
 
+def aged(): return "--before=" + time.strftime("%Y-%m-%d", time.localtime(time.time() - WAIT))
+
+
+def newer(npm):
+    """{package: (installed, newest)} for npm's global folder. Brand new versions are left out."""
+    try: return {n: (v["current"], v["latest"]) for n, v in json.loads(run(npm, "outdated", "-g", "--json", aged(), timeout=120)[1] or "{}").items() if older(v["current"], v["latest"])}
+    except (ValueError, KeyError, AttributeError, TypeError): return None
+
+
+def locked(root):
+    """npm's global folder, or the folder for its commands, belongs to the administrator. Then npm cannot update anything there without a password."""
+    return not all(os.access(p, os.W_OK) for p in (root, os.path.join(os.path.dirname(os.path.dirname(root)), "bin")))
+
+
 def packages(work, scanner, npms, kev, home=HOME):
-    envs, locks = find(home); lists = {("python", n): (p, dists(p)) for n, p in envs.items()}
+    envs, locks = find(home); news = {}; shut = set(); lists = {("python", n): (p, dists(p)) for n, p in envs.items()}
     for npm in npms:
         code, root, _ = run(npm, "root", "-g", timeout=60)
-        for n, l in globals_(root.strip()).items() if code == 0 and os.path.isdir(root.strip()) else (): lists[("npm", n if ("npm", n) not in lists else f"{n} ({'nvm' if '/.nvm/' in npm else os.path.dirname(npm)})")] = (npm, l)
+        got = newer(npm)
+        if code == 0 and locked(root.strip()): shut.add(npm)
+        for n, l in globals_(root.strip()).items() if code == 0 and os.path.isdir(root.strip()) else (): lists[("npm", n if ("npm", n) not in lists else f"{n} ({'nvm' if '/.nvm/' in npm else os.path.dirname(npm)})")] = (npm, l); news[npm, n] = got.get(n) if got is not None else ("", "latest")
     shutil.rmtree(work, ignore_errors=True); os.makedirs(work); where, args = {}, []
     for i, (key, (path, rows)) in enumerate(lists.items()):
         if not rows: continue
@@ -189,7 +207,7 @@ def packages(work, scanner, npms, kev, home=HOME):
     if code not in (0, 1): raise RuntimeError(last(err))
     with open(work + "/out.json") as f: found = judge(json.load(f), kev)
     shutil.rmtree(work, ignore_errors=True); real = {os.path.realpath(k): v for k, v in where.items()}
-    places = [dict(kind=real[p][0], name=real[p][1], path=real[p][2], holes=h) for p, h in ((os.path.realpath(k), v) for k, v in found.items()) if p in real]
+    places = [dict(kind=real[p][0], name=real[p][1], path=real[p][2], holes=h, new=news.get((real[p][2], real[p][1].split(" (")[0])), admin=real[p][2] in shut) for p, h in ((os.path.realpath(k), v) for k, v in found.items()) if p in real]
     return dict(checked=sum(len(l) for _, l in lists.values()), places=sorted(places, key=lambda p: (p["kind"], p["name"].lower())))
 
 
@@ -203,9 +221,60 @@ def holes(result, kev):
     return out
 
 
+def leap(a, b, strict=False):
+    """A new main version can change how a tool works. So can replacing a build of your own, like 2.3.3+abc. strict: below 1.0 the second number counts as well, as Python and Node packages mean it."""
+    own = "+" in a; a, b = (numbers(v) + [0, 0] for v in (a, b))
+    return own or a[0] != b[0] or strict and a[0] == 0 and a[1] != b[1]
+
+
+def jumps(outdated, installed):
+    """{formula: [everything that has to be updated with it, what of that moves to a new main version]}.
+    A shared library can change under every tool that uses it, so this follows both what a tool needs and what needs that."""
+    old = {f["name"]: (f["installed_versions"][-1], f["current_version"]) for f in outdated if f["installed_versions"]}; near = {}
+    for f in installed:
+        for d in set(f.get("dependencies") or []) | {d["full_name"].split("/")[-1] for i in f["installed"][-1:] for d in i.get("runtime_dependencies") or []}:
+            if f["name"] in old and d in old: near.setdefault(f["name"], set()).add(d); near.setdefault(d, set()).add(f["name"])
+    back = {n for n, (a, b) in old.items() if older(b, a)}; big = {n for n, (a, b) in old.items() if n in back or leap(a, b) and n not in DATA_ONLY}; out = {}
+    for n in old:
+        got, todo = {n}, [n]
+        while todo:
+            x = todo.pop()
+            if x in DATA_ONLY or x in back and x != n: continue         # nothing links to a list, and Homebrew does not go back to an older version by itself
+            for y in near.get(x, ()):
+                if y not in got: got.add(y); todo.append(y)
+        got -= back - {n}
+        out[n] = [sorted(got), [f"{x} {old[x][0]} {'back ' if x in back else ''}to {old[x][1]}" for x in sorted(got & big, key=lambda x: (x != n, x))]]
+    return out
+
+
+def commands(prefix):
+    """{command: the formula it belongs to}"""
+    out = {}
+    for p in glob.glob(prefix + "/bin/*"):
+        m = re.search(r"/Cellar/([^/]+)/", os.readlink(p)) if os.path.islink(p) else None
+        if m: out[os.path.basename(p)] = m[1]
+    return out
+
+
+def lost(prefix):
+    """{(formula, library)} for every program and library from Homebrew that no longer finds one it needs, so it cannot start."""
+    files = sorted({os.path.realpath(f) for k in glob.glob(prefix + "/opt/*") for d in ("bin", "sbin", "lib") for f in glob.glob(f"{k}/{d}/*") if d != "lib" or f.endswith(".dylib")}); out = set()
+    for i in range(0, len(files), 200):
+        name = ""
+        for l in run("/usr/bin/otool", "-L", *files[i:i + 200], timeout=120)[1].splitlines():
+            if not l.startswith("\t"): m = re.search(r"/Cellar/([^/]+)/", l); name = m[1] if m else name; continue
+            p = l.strip().split(" (")[0]
+            if p.startswith(prefix) and not os.path.exists(p): out.add((name, os.path.basename(p)))
+    return out
+
+
 def child(what):
     """One heavy job, its small answer on standard output."""
     if what == "apps": return old_apps(catalogue(fetch(CASKS, 60_000_000)))
+    if what == "jumps":
+        (_, a, e1), (_, b, e2) = run(tool("brew"), "outdated", "--json=v2", "--formula"), run(tool("brew"), "info", "--json=v2", "--installed")
+        if not a or not b: raise RuntimeError(last(e1 + e2))
+        return jumps(json.loads(a)["formulae"], json.loads(b)["formulae"])
     kev = {v["cveID"]: f"{v['vendorProject']} {v['product']}".lower() for v in fetch(KEV, 30_000_000)["vulnerabilities"]}
     if len(kev) < 1000: raise ValueError("The list of attacks looks incomplete")
     if what == "brew":
@@ -222,29 +291,42 @@ def ask(what):
 
 
 # ---- installing, only after a click ----
-def repair(python, todo, say, go=run):
+def young(name, version, get=fetch):
+    """Was this version put on PyPI less than three days ago? When PyPI does not say, it counts as new. One that does not exist is left for pip to refuse."""
+    try: times = [u["upload_time_iso_8601"][:19] for u in get(f"https://pypi.org/pypi/{name}/{version}/json", 30_000_000)["urls"]]
+    except urllib.error.HTTPError as x: return x.code != 404
+    except Exception: return True
+    return not times or time.time() - calendar.timegm(time.strptime(min(times), "%Y-%m-%dT%H:%M:%S")) < WAIT
+
+
+def repair(python, todo, say, go=run, new=young):
     """Installs the first safe version of each package. If that breaks another package, the old version comes back.
     todo: [(name, the version without any known hole, the lowest one without the hole under attack or None)]"""
     def broken(): return set(go(python, "-m", "pip", "check", timeout=300)[1].splitlines())
     def freeze(): return {plain(m[1]): (m[1], m[2]) for m in re.finditer(r"^([\w.-]+)==(\S+)$", go(python, "-m", "pip", "list", "--format=freeze", timeout=300)[1], re.M)}
-    before, had, fixed, kept = broken(), freeze(), [], []
-    for i, (name, to) in [(i, (n, v)) for i, (n, *vs) in enumerate(todo) for v in dict.fromkeys(filter(None, vs))]:
+    before, had, fixed, kept, early = broken(), freeze(), [], [], []
+    if not had: raise RuntimeError("The Python in this environment does not start, or it has no pip. Nothing was changed")
+    for i, (name, to, hot) in [(i, (n, v, v == vs[1])) for i, (n, *vs) in enumerate(todo) for v in dict.fromkeys(filter(None, vs))]:
         if name in fixed: continue
         say(f"{name}, {i + 1} of {len(todo)}")
+        if not hot and new(name, to): early.append(name); continue          # a hole under attack does not wait
         code, _, err = go(python, "-m", "pip", "install", "--prefer-binary", f"{name}=={to}", timeout=900); now, bad = freeze(), broken()
         if code or bad - before:
-            changed = [f"{n}=={v}" for k, (n, v) in had.items() if now.get(k, ("", ""))[1] != v]; new = [now[k][0] for k in now if k not in had]
+            changed = [f"{n}=={v}" for k, (n, v) in had.items() if now.get(k, ("", ""))[1] != v]; added = [now[k][0] for k in now if k not in had]
             if changed: go(python, "-m", "pip", "install", "--no-deps", "--prefer-binary", *changed, timeout=900)
-            if new: go(python, "-m", "pip", "uninstall", "-y", *new, timeout=300)
+            if added: go(python, "-m", "pip", "uninstall", "-y", *added, timeout=300)
             kept.append(name)
         else: before, had = bad, now; fixed.append(name)
-    return len(fixed), [n for n in dict.fromkeys(kept) if n not in fixed]
+    return len(fixed), *([n for n in dict.fromkeys(l) if n not in fixed] for l in (kept, early))
 
 
 class Updates:
     def __init__(self, engine):
         self.e, self.jobs, self.queue, self.tried, self.began, self.busy = engine, {}, queue.Queue(), {}, time.monotonic(), ""
         self.state = engine.s.get("updates") or {}
+        if self.state.get("doing"):            # the Mac or this app was restarted in the middle: look again before showing anything as done
+            if not self.state["doing"].startswith("check"): self.jobs[self.state["doing"]] = dict(state="failed", text="A restart got in the way. Press it again", at=int(engine.now()))
+            self.save(doing="", light_at=0, deep_at=0)
 
     def save(self, **k): self.state = {**self.state, **k}; self.e.s.set("updates", self.state)
 
@@ -258,16 +340,20 @@ class Updates:
             if code: errors["brew"] = last(err)
             code, out, err = go(brew, "outdated", "--json=v2", "--greedy", timeout=300)
             if code and not out: raise RuntimeError(last(err))
-            d = json.loads(out); rows = [dict(name=f["name"], have=f["installed_versions"][-1], new=f["current_version"]) for f in d["formulae"] if not f["pinned"]]
+            d = json.loads(out); rows = [dict(name=f["name"], have=f["installed_versions"][-1], new=f["current_version"]) for f in d["formulae"] if not f["pinned"] and f["installed_versions"]]
             casks = {c["name"]: c for c in d["casks"]}
-        try: apps = look("apps")
-        except Exception as x: apps = [a for a in self.state.get("apps", []) if a.get("path") and os.path.exists(a["path"])]; errors["apps"] = str(x)[:200]
+            try: big = look("jumps") if rows else {}
+            except Exception as x: big = {}; errors["jumps"] = str(x)[:200]
+            for r in rows: r["with"], r["big"] = big.get(r["name"]) or (None, None)          # None: not known, so it is left out of the buttons for many at once
+        try: apps = look("apps"); first = not self.state.get("apps_seen"); self.save(apps_seen=True)
+        except Exception as x: apps = [a for a in self.state.get("apps", []) if a.get("path") and os.path.exists(a["path"])]; errors["apps"] = str(x)[:200]; first = False
         for a in apps: a["brew"] = a["token"] in casks
         named = {a["token"] for a in apps}
         for t, c in casks.items():
+            if not c["installed_versions"]: continue
             folder = [p for p in glob.glob(f"/opt/homebrew/Caskroom/{t}/*/*.app") + glob.glob(f"/usr/local/Caskroom/{t}/*/*.app") if os.path.exists(p)]
             if t not in named and not folder and c["current_version"] != "latest": apps.append(dict(name=t, path="", have=str(c["installed_versions"][-1]).split(",")[0], new=c["current_version"].split(",")[0], token=t, web=False, brew=True))      # an app that updated itself is not behind, whatever Homebrew remembers
-        fresh = {f"{x['name']} {x['new']}": (seen or {}).get(f"{x['name']} {x['new']}", 0 if seen is None else now) for x in rows + apps}
+        fresh = {f"{x['name']} {x['new']}": (seen or {}).get(f"{x['name']} {x['new']}", 0 if seen is None or first and x in apps else now) for x in rows + apps}
         self.e.s.set("update_seen", fresh)
         for x in rows + apps: x["since"] = fresh[f"{x['name']} {x['new']}"]
         self.save(brew=rows, apps=sorted(apps, key=lambda a: (not a["web"], a["name"].lower())), light_at=now, light_error=errors)
@@ -276,10 +362,10 @@ class Updates:
         """Every week: which of it has known holes."""
         errors, got = {}, {}
         for what, need in (("brew", "brew"), ("packages", "osv-scanner")):
-            if not tool(need): got[what] = {} if what == "brew" else dict(checked=0, places=[]); continue
+            if not tool(need): continue          # nothing was looked at, so nothing is called fixed
             try: got[what] = look(what)
             except Exception as x: errors[what] = str(x)[:200]
-        if not got: raise RuntimeError("; ".join(errors.values()))
+        if errors and not got: raise RuntimeError("; ".join(errors.values()))
         self.save(deep_error=errors, **({"holes": got["brew"]} if "brew" in got else {}), **({"packages": got["packages"]} if "packages" in got else {}), **({} if errors else {"deep_at": int(self.e.now())}))
         self.tell()
 
@@ -294,15 +380,17 @@ class Updates:
                 if h["evil"]: now[(p["name"], h["name"])] = ("danger", f"{h['name']} {h['have']} in {p['name']} is a known malicious package", [])
                 elif h["exploited"] and h["to"]: now[(p["name"], h["name"])] = ("look", f"{h['name']} {h['have']} in {p['name']} has a security hole that is used in real attacks. Version {h['to']} fixes it", h["exploited"])
         for f in self.e.s.q("SELECT app, value FROM findings WHERE kind='patch' AND status='open'"):
-            if (f["app"], f["value"]) not in now: self.e.over("patch", f["app"], f["value"], f"{f['value']} in {f['app']} is fixed")
+            if (f["app"], f["value"]) not in now: self.e.over("patch", f["app"], f["value"], f"{f['value']} in {f['app']} is fixed or gone")
         for (app, value), (level, why, ids) in now.items(): self.e.alert("patch", level, app, value, why, detail="\n".join(ids))
 
     # ---- doing ----
     def ready(self, x): return self.e.now() - x.get("since", 0) >= WAIT or bool(self.state.get("holes", {}).get(x["name"], {}).get("exploited"))
 
     def pick(self, name):
-        rows, bad = [r for r in self.state.get("brew", []) if self.ready(r)], self.state.get("holes", {})
-        return [r["name"] for r in rows if r["name"] in bad] if name == "*holes" else [r["name"] for r in rows] if name == "*" else [r["name"] for r in self.state.get("brew", []) if r["name"] == name]
+        """One formula, or all that can be updated without a new main version of anything."""
+        rows, bad = [r for r in self.state.get("brew", []) if self.ready(r) and r.get("big") == []], self.state.get("holes", {})
+        if name[:1] != "*": return [r["name"] for r in self.state.get("brew", []) if r["name"] == name]
+        return [r["name"] for r in rows if name == "*" or r["name"] in bad]
 
     def click(self, what, name="", start=subprocess.run):
         """A button on the page. Only things this Mac found itself can be named. True when it was accepted."""
@@ -326,23 +414,26 @@ class Updates:
         n, _, one = name.partition("|")
         p = next((p for p in self.state.get("packages", {}).get("places", []) if p["kind"] == what and p["name"] == n), None)
         if p and one: p = dict(p, holes=[h for h in p["holes"] if h["name"] == one])
-        return p if p and p["holes"] else None
+        elif p and what == "python": p = dict(p, holes=[h for h in p["holes"] if h["to"] and not leap(h["have"], h["to"], True)])
+        return p if p and p["holes"] and not p.get("admin") else None
 
     def work(self, key, what, name, go=run):
-        job = self.jobs[key]; job.update(state="running", text="Checking" if what == "check" else "Updating"); ok, text = True, "Done"
+        job = self.jobs[key]; self.save(doing=key); job.update(state="running", text="Checking" if what == "check" else "Updating"); ok, text = True, "Done"
         def say(t): job["text"] = t
         if what == "check": self.light(); say("Looking for known holes, this takes a few minutes"); self.deep(); text = "Checked"
         elif what == "brew":
-            names = self.pick(name); say(f"Updating {len(names)} with Homebrew" if len(names) > 1 else "Updating")
-            code, out, err = go(tool("brew"), "upgrade", "--formula", *names, timeout=4 * 3600); self.light(go); left = [n for n in names if any(r["name"] == n for r in self.state["brew"])]
-            ok = not left; text = f"{len(names) - len(left)} updated" + (f", {len(left)} not: {', '.join(left[:6])}. {last(err)}" if left else ""); self.save(holes={k: v for k, v in self.state.get("holes", {}).items() if k not in names or k in left}); self.tell()
+            names = self.pick(name); every = sorted({y for r in self.state["brew"] if r["name"] in names for y in r.get("with") or [r["name"]]}); prefix = os.path.dirname(os.path.dirname(tool("brew"))); had, gone = commands(prefix), lost(prefix); say(f"Updating {len(names)} with Homebrew" if len(names) > 1 else "Updating")
+            code, out, err = go(tool("brew"), "upgrade", "--formula", *every, timeout=4 * 3600); say("Checking that everything still starts")
+            for f in sorted({f for c, f in had.items() if commands(prefix).get(c, f) != f and os.path.exists(f"{prefix}/opt/{f}")}): go(tool("brew"), "unlink", f); go(tool("brew"), "link", "--overwrite", f)          # a new Python came along and took over python3: give it back
+            gone = sorted({f for f, _ in lost(prefix) - gone}); self.light(go); left = [n for n in names if any(r["name"] == n for r in self.state["brew"])]
+            ok = not left and not gone; text = f"{len(names) - len(left)} updated" + (f". A shared library changed and these no longer start: {', '.join(gone)}. Press Update next to them" if gone else "") + (f", {len(left)} not: {', '.join(left[:6])}. {last(err)}" if left else ""); self.save(holes={k: v for k, v in self.state.get("holes", {}).items() if k not in names or k in left}); self.tell()
         else:
             place = self.place(what, name)
             if what == "python":
-                done, kept = repair(place["path"] + "/bin/python", [(h["name"], h["to"], h.get("least")) for h in place["holes"] if h["to"]], say, go)
-                ok = bool(done) or not kept; text = f"{done} fixed" + (f". Left as they were, because the new version does not fit with the rest: {', '.join(kept)}" if kept else "")
+                done, kept, early = repair(place["path"] + "/bin/python", [(h["name"], h["to"], h.get("least")) for h in place["holes"] if h["to"]], say, go)
+                ok = bool(done) or not kept; text = f"{done} fixed" + (f". Brand new, so they wait three days: {', '.join(early)}" if early else "") + (f". Left as they were, because the new version does not exist here or does not fit with the rest: {', '.join(kept)}" if kept else "")
             else:
-                day = time.strftime("%Y-%m-%d", time.localtime(time.time() - WAIT)); code, out, err = go(place["path"], "install", "-g", "--no-fund", "--no-audit", f"--before={day}", name.split(" (")[0] + "@latest", timeout=900); ok, text = code == 0, "Updated" if code == 0 else last(err)
+                code, out, err = go(place["path"], "install", "-g", "--no-fund", "--no-audit", aged(), f"{name.split(' (')[0]}@{(place.get('new') or (0, 'latest'))[1]}", timeout=900); ok, text = code == 0, "Updated" if code == 0 else last(err); shutil.rmtree(NPM_CACHE, ignore_errors=True)
             if tool("osv-scanner"): say("Checking the result"); self.save(packages=ask("packages")); self.tell()
         job.update(state="done" if ok else "failed", text=text, at=int(self.e.now()))
 
@@ -363,17 +454,20 @@ class Updates:
                 continue
             try: self.work(key, what, name)
             except Exception as x: self.jobs[key] = dict(state="failed", text=str(x)[:300] or type(x).__name__, at=int(self.e.now()))
+            self.save(doing="")
 
     def late(self):
         return self.e.now() - max(self.state.get("deep_at", 0), self.e.s.get("started") or self.e.now()) > 3 * WEEK
 
     def view(self):
         s, bad = self.state, self.state.get("holes", {})
+        safe = {w: self.pick(w) for w in ("*", "*holes")}
         rows = [dict(r, wait=not self.ready(r), holes=bad.get(r["name"])) for r in s.get("brew", [])]
         rows.sort(key=lambda r: (not r["holes"], not (r["holes"] or {}).get("exploited"), -(r["holes"] or {}).get("worst", 0), r["name"]))
         behind = {r["name"] for r in rows}
         return dict(light_at=s.get("light_at"), deep_at=s.get("deep_at"), errors={**s.get("light_error", {}), **s.get("deep_error", {})}, busy=self.busy, jobs=self.jobs, brew=rows, nofix=sorted(k for k in bad if k not in behind),
-                    apps=[dict({k: v for k, v in a.items() if k != "path"}, wait=not self.ready(a), can=bool(a["path"])) for a in s.get("apps", [])], places=s.get("packages", {}).get("places", []), checked=s.get("packages", {}).get("checked", 0),
+                    apps=[dict({k: v for k, v in a.items() if k != "path"}, wait=not self.ready(a), can=bool(a["path"])) for a in s.get("apps", [])], safe={k: len(v) for k, v in safe.items()},
+                    places=[dict(p, command=f"sudo -H {p['path']} install -g {p['name'].split(' (')[0]}@{p['new'][1]}" if p.get("admin") and p.get("new") else None, leap=bool(p.get("new") and p["new"][0]) and leap(*p["new"], True), holes=[dict(h, leap=bool(h["to"]) and leap(h["have"], h["to"], True)) for h in p["holes"]]) for p in s.get("packages", {}).get("places", [])], checked=s.get("packages", {}).get("checked", 0),
                     scanner=bool(tool("osv-scanner")), homebrew=bool(tool("brew")), latest=os.path.isdir(LATEST))
 
 

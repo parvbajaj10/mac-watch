@@ -40,7 +40,7 @@ def main():
     hole = lambda name, have, to, n, worst, hot=(): dict(name=name, have=have, to=to, n=n, worst=worst, left=0, exploited=list(hot), evil=False); old = lambda name, have, new, **k: dict(name=name, have=have, new=new, since=0, **k)
     e.updates = Updates(e); e.updates.click = lambda *a: True; e.updates.state = dict(light_at=NOW - 5400, deep_at=NOW - 2 * 86400, holes={"imagetool": dict(n=3, worst=9.5, exploited=["CVE-0000-0001"]), "webfetch": dict(n=1, worst=5, exploited=[])},
         apps=[old("Fast Browser", "128.0", "146.0", web=True, token="fast", path="/x", brew=True), old("Photo Editor", "4.1", "4.6", web=False, token="photo", path="/x", brew=False), old("Team Chat", "9.0", "9.2", web=False, token="chat", path="/x", brew=False)],
-        brew=[old("imagetool", "2.1", "2.3"), old("webfetch", "8.1", "8.4"), old("jsonview", "1.6", "1.8"), dict(old("videotool", "7.0", "7.1"), since=NOW - 3600)],
+        brew=[old("imagetool", "2.1", "2.3", big=[]), old("webfetch", "8.1", "8.4", big=["videotool 6.0 to 7.1"]), old("jsonview", "1.6", "1.8", big=[]), dict(old("videotool", "6.0", "7.1", big=["videotool 6.0 to 7.1"]), since=NOW - 3600)],
         packages=dict(checked=412, places=[dict(kind="python", name="scripts", path="/x", holes=[hole("picturelib", "9.3.0", "10.0.1", 4, 8.8, ["CVE-0000-0002"]), hole("webclient", "2.25.0", "2.32.4", 2, 6.1)]), dict(kind="project", name="my-website", path="/x", holes=[hole("parser", "7.3.0", "8.1.1", 1, 8.7)])]))
     ago = lambda days: NOW - int(days * 86400)
     perm = lambda *p: [dict(app=a, since=ago(d)) for a, d in p]
