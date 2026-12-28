@@ -1,6 +1,5 @@
 # Mac Watcher
 
-[![Checks](https://github.com/parvbajaj10/mac-watch/actions/workflows/checks.yml/badge.svg)](https://github.com/parvbajaj10/mac-watch/actions/workflows/checks.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **See where your Mac talks to, live on a globe, and get told when something new or dangerous happens.** Every app's traffic, first contacts, known malware sites, new startup items, new permissions, camera and microphone use. It runs on your Mac only: no account, no cloud, no telemetry. It uses Python's standard library, SQLite and a hand-written WebGL2 globe, with no packages to install.
