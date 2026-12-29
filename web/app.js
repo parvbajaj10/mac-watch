@@ -11,6 +11,10 @@ const put = (n, ...k) => n.replaceChildren(...k);
 
 let panels = []; const measure = () => { panels = [...document.querySelectorAll('#live section')].map(s => s.getBoundingClientRect()).filter(r => r.width && r.height); upright(); };
 function upright() { const B = s => document.querySelector("#live " + s).getBoundingClientRect(); const r = B(".tr"), low = r.top > innerHeight / 2; globe.frame(Math.max(B(".tl").bottom, low ? 0 : r.bottom), Math.min(B(".br").top, low ? r.top : innerHeight, B(".bl").height ? B(".bl").top : innerHeight)); }
+// The activity list: newest at the bottom, older lines fade towards the top. While you read older ones it holds still, and returns to the newest after half a minute.
+let reading; const LOG = $("log"), fade = () => { const up = -LOG.scrollTop / (LOG.firstChild && LOG.firstChild.getBoundingClientRect().height || 20); [...LOG.children].forEach((li, i) => li.style.opacity = Math.max(.2, Math.min(1, 1 - (i - up) * .085))); };
+const feed = rows => { if (Math.abs(LOG.scrollTop) > 2) return; put(LOG, ...rows); LOG.scrollTop = 0; fade(); };
+LOG.addEventListener("scroll", () => { fade(); clearTimeout(reading); if (Math.abs(LOG.scrollTop) > 2) reading = setTimeout(() => LOG.scrollTo({ top: 0, behavior: "smooth" }), 30000); }, { passive: true });
 let S = null, replay = null, shown = 0, mouse = null;
 const places = new Map(), globe = (() => { try { return new Globe($("globe")); } catch (e) { console.warn(e); return flat(); } })(); if (globe.flat) document.body.append(el("p", "noglobe", "This browser cannot draw the globe. Everything else works.")); globe.land("/land.bin"); window.globe = globe;
 const phone = matchMedia("(max-width:699px),(max-height:500px)"); globe.tight = phone.matches; phone.addEventListener("change", () => { globe.tight = phone.matches; if (S) refresh(); }); if (phone.matches && !globe.still) globe.zoom = .5;      // the globe rises into place
@@ -41,7 +45,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { if
 let focus = null, R = null;
 const count = n => n.toLocaleString("en-GB"), dayOf = t => new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 async function look(name) {      // null is this Mac
-  if (replay) stop(); focus = name; R = null; places.clear(); globe.arcs = []; globe.sats = []; $("live").classList.toggle("device", !!name);
+  if (replay) stop(); focus = name; R = null; $("log").scrollTop = 0; places.clear(); globe.arcs = []; globe.sats = []; $("live").classList.toggle("device", !!name);
   $("name").textContent = name ? `Your ${name}` : "Mac Watcher"; $("replay").textContent = name ? "Back to Mac" : "Replay the day"; $("open").textContent = name ? "Details" : "Open board";
   $("appsh").textContent = name ? "Busiest apps, today" : "Busiest apps, 15 minutes"; $("mode").classList.toggle("off", !!name); $("mode").textContent = name ? "Connecting" : "Live";
   await refresh(); if (name) await follow();
@@ -62,7 +66,7 @@ function drawDevice() {
   put($("apps"), ...R.apps.slice(0, 6).map(a => { const d = el("div"); d.append(el("span", "", a.app), el("span", "", size(a.o + a.i))); return d; }));
   $("cardt").textContent = R.bad ? `${R.bad} known malware ${R.bad > 1 ? "sites" : "site"}` : places_ ? "No known malware sites" : m ? "Apps and amounts only" : why[0];
   $("cards").textContent = R.bad ? "Tap to see which app" : places_ ? "Checked as it happens" : m ? "Plug it in to see places live" : why[1];
-  put($("log"), ...R.recent.map((r, i) => { const li = el("li", "look"); li.style.opacity = 1 - i * .085; li.append(el("time", "", hm(r.t)), `${r.app}: ${r.site}`); return li; }));
+  feed(R.recent.map(r => { const li = el("li", "look"); li.append(el("time", "", hm(r.t)), `${r.app}: ${r.site}`); return li; }));
   const old = new Map(globe.sats.map(s => [s.name, s])), busy = R.busy.length ? R.busy.map(b => [b.app, b.n]) : R.apps.map(a => [a.app, 0]); globe.sats = busy.slice(0, phone.matches ? 2 : 5).map(([n, v]) => Object.assign(old.get(n) || { name: n }, { rate: v }));
   const T = globe.now(); if (!places_) R.places.forEach((p, i) => places.set("r" + i, { lat: p.lat, lon: p.lon, v: vec(p.lat, p.lon), bytes: p.bytes, apps: new Set(p.apps), city: p.city, cc: p.cc, org: p.org, color: p.bad ? RED : GREEN, at: T }));      // seen by cable in the last week
   else for (const k of [...places.keys()]) if (k[0] === "r") places.delete(k);
@@ -147,7 +151,7 @@ async function refresh() {
   const o = S.open; $("card").classList.toggle("bad", o.bad > 0); $("cardt").textContent = o.bad ? `${o.bad} urgent ${o.bad > 1 ? "findings" : "finding"}` : o.n ? `${o.n} to review` : "Nothing to review";
   $("cards").textContent = o.n ? phone.matches ? "Tap to see why" : "Open the board to see why" : learning ? "New contacts are being learned, malware is still flagged" : "No unusual contacts";
   if (phone.matches && !o.n && S.log[0]) $("cards").textContent = `${when(S.log[0].ts)}  ${S.log[0].text}`;
-  put($("log"), ...S.log.map((l, i) => { const li = el("li", ["danger", "malware", "remote", "protection", "maker"].includes(l.kind) ? "danger" : l.kind === "sensor" ? "sensor" : l.kind === "learn" ? "" : "look"); li.style.opacity = 1 - i * .085; li.append(el("time", "", hm(l.ts)), (new Date(l.ts * 1000).toDateString() === new Date().toDateString() ? "" : when(l.ts).split(/,? \d\d:/)[0].replace(/^y/, "Y") + ": ") + l.text); return li; }));
+  feed(S.log.map(l => { const li = el("li", ["danger", "malware", "remote", "protection", "maker"].includes(l.kind) ? "danger" : l.kind === "sensor" ? "sensor" : l.kind === "learn" ? "" : "look"); li.append(el("time", "", hm(l.ts)), (new Date(l.ts * 1000).toDateString() === new Date().toDateString() ? "" : when(l.ts).split(/,? \d\d:/)[0].replace(/^y/, "Y") + ": ") + l.text); return li; }));
   chart(); measure();
 }
 function chart() {
@@ -157,7 +161,7 @@ function chart() {
   for (const m of S.marks) { g.fillStyle = m.bad ? "#ff6b61" : "#fff"; g.beginPath(); g.arc((m.b + .5) * bw, 3, 2, 0, 7); g.fill(); }
   g.fillStyle = "#eaf3ee"; g.fillRect((S.now - S.day) / 86400 * w, 6, 1, h - 21);
 }
-const tick = () => { if (!replay) $("clock").textContent = hm(Date.now() / 1000, true); }; tick(); setInterval(tick, 1000); refresh(); setInterval(() => document.hidden || refresh(), 4000); addEventListener("resize", () => { if (S) chart(); measure(); });
+const tick = () => { if (!replay) $("clock").textContent = hm(Date.now() / 1000, true); }; tick(); setInterval(tick, 1000); refresh(); setInterval(() => document.hidden || refresh(), 4000); addEventListener("resize", () => { globe.size(); if (S) chart(); measure(); });
 
 // ---- full screen ----
 const full = async () => { try { await (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); } catch { $("full").textContent = "Press ⌃⌘F instead"; setTimeout(() => $("full").textContent = "Full screen", 4000); } };

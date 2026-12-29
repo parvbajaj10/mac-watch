@@ -741,6 +741,11 @@ class Medium(unittest.TestCase):
         for i, (k, t) in enumerate([("learn", "claude uses A"), ("sensor", "Weather used your location"), ("learn", "claude uses B"), ("sensor", "Weather used your location"), ("startup", "Santa added 4 background services")]): s.event(k, t, i)
         self.assertEqual([x["text"] for x in V.log(s)], ["Santa added 4 background services", "Weather used your location (2 times)", "claude uses B and 1 more"])
 
+    def test_log_keeps_older_lines(self):
+        s = Store(":memory:"); add = lambda n, at: [s.event("sensor", f"App {i % 12} used your screen", at + i) for i in range(n)]
+        add(200, 0); L = V.log(s); self.assertEqual(L[0]["ts"], 199); self.assertGreater(len(L), 12)      # an app comes back further up instead of being folded into its newest line
+        self.assertEqual([x["ts"] for x in L], sorted((x["ts"] for x in L), reverse=True)); add(900, 1000); self.assertLessEqual(len(V.log(s)), 60); self.assertEqual(len(V.log(s, 40)), 12)
+
     def test_names_need_the_same_developer(self):
         from unittest import mock
         from macwatch import apps as P

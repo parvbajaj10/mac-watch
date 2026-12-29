@@ -496,5 +496,5 @@ class Live:
                 for f in items: busy[f["app"]] = busy.get(f["app"], 0) + f["out"] + f["in"]
         return dict(device=device, live=self.state.get(device) or dict(mode=None, why="wait"), seq=seq, new=[f for n, _, _, items in fresh if after is not None and n > after for f in items], o=sum(r["o"] for r in rows), i=sum(r["i"] for r in rows), sites=len(sites),
                     apps=sorted(apps.values(), key=lambda a: -a["o"] - a["i"])[:60], busy=[dict(app=k, n=v) for k, v in sorted(busy.items(), key=lambda x: -x[1])[:6]], where=[dict(cc=k, o=v) for k, v in sorted(where.items(), key=lambda x: -x[1])[:7]],
-                    places=sorted(places.values(), key=lambda p: -p["bytes"])[:60], placed=max((r["last"] for r in old), default=None), recent=[dict(t=r["last"], app=r["app"], site=r["host"] or r["org"] or r["remote"]) for r in sorted(rows, key=lambda r: -r["last"]) if r["remote"]][:9],
+                    places=sorted(places.values(), key=lambda p: -p["bytes"])[:60], placed=max((r["last"] for r in old), default=None), recent=[dict(t=r["last"], app=r["app"], site=r["host"] or r["org"] or r["remote"]) for r in sorted(rows, key=lambda r: -r["last"]) if r["remote"]][:60],
                     bad=sum(x["bad"] for a in apps.values() for x in a["sites"]))

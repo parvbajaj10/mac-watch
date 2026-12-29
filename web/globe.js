@@ -28,9 +28,11 @@ void main(){
   float g=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);        // dither: no visible bands
   o=vec4(col+(g-.5)/255.,1.);
 }`];
-const DOTS = [HEAD + `in vec3 p; in float s; in float tint; out float a; out vec3 c; void main(){ vec3 v=uRot*p; gl_Position=project(v);
+// Every 8 seconds a white light passes over the land from west to east: a sharp front along one line of longitude and a fading tail.
+const DOTS = [HEAD + `in vec3 p; in float s; in float tint; uniform float uSweep; out float a; out vec3 c; void main(){ vec3 v=uRot*p; gl_Position=project(v);
   float f=dot(v,normalize(vec3(0,0,uDist)-v)); a=smoothstep(.0,.35,f)*(.42+.58*(.5+.5*dot(v,normalize(vec3(.55,.35,.6)))));
-  a*=.8+.2*sin(uTime*.7+s*40.); c=tint<0.?mix(vec3(.56,.93,.73),vec3(1.,.36,.33),-tint):mix(vec3(.50,.86,.66),vec3(.72,1.,.84),tint); a*=1.+.35*abs(tint); gl_PointSize=uPx*(.55+.45*f)*(1.+.14*abs(tint)); if(f<=0.) gl_Position=vec4(2,2,2,1); }`, FRAG + `
+  a*=.8+.2*sin(uTime*.7+s*40.); c=tint<0.?mix(vec3(.56,.93,.73),vec3(1.,.36,.33),-tint):mix(vec3(.50,.86,.66),vec3(.72,1.,.84),tint); a*=1.+.35*abs(tint); gl_PointSize=uPx*(.55+.45*f)*(1.+.14*abs(tint)); if(f<=0.) gl_Position=vec4(2,2,2,1);
+  if(uSweep>=0.){ float b=mod(uSweep-atan(p.x,p.z),6.2831853), w=smoothstep(0.,.03,b)*exp(-b*2.4); c=mix(c,vec3(1.),w); a=mix(a,max(a,smoothstep(0.,.3,f)),w)*(1.+.5*w); gl_PointSize*=1.+.3*w; } }`, FRAG + `
 in float a; in vec3 c; void main(){ float d=length(gl_PointCoord-.5); o=vec4(c*a*smoothstep(.5,.28,d),0.); }`];
 // A streak is a ribbon along the great circle, lifted off the surface, with a moving head and a dotted tail.
 const ARC = [HEAD + `in vec2 g; in vec3 A,B; in vec4 c; in vec4 k; out vec2 q; out vec4 col; out vec3 w; out float len;
@@ -93,9 +95,11 @@ export class Globe {
     const M = mesh(14); this.net = this.buffer(M); this.netN = M.length / 3; this.hits = [];
     const Q = []; for (let i = 0; i <= 40; i++) { const a = i / 40 * 2 * Math.PI; Q.push(a, 0, a, 1); } this.cone = this.buffer(new Float32Array(Q));
     this.ai = this.buffer(null); this.ri = this.buffer(null); this.max = 420; this.aData = new Float32Array(this.max * 14); this.rData = new Float32Array(600 * 11);
-    this.input(); new ResizeObserver(() => this.size()).observe(canvas); this.size();
+    this.input(); new ResizeObserver(() => this.size()).observe(canvas); this.size(); this.zoom = this.zoomTo = this.rest = this.resting();
     this.onframe = () => {}; const loop = n => { this.draw(n); requestAnimationFrame(loop); }; requestAnimationFrame(loop);
   }
+  // The size the globe opens at. On a wide screen it stays clear of the panels; upright screens and phones have their own fit.
+  resting() { return this.tight || this.w <= this.h ? 1 : .7; }
   now() { return (performance.now() - this.t0) / 1000; }
   buffer(d) { const g = this.gl, b = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, b); if (d) g.bufferData(g.ARRAY_BUFFER, d, g.STATIC_DRAW); return b; }
   program(v, f) {
@@ -138,7 +142,7 @@ export class Globe {
     c.addEventListener("pointermove", e => { if (down.has(e.pointerId)) down.set(e.pointerId, [e.clientX, e.clientY]); if (down.size === 2) { const g = spread(); this.zoomTo = this.zoom = Math.max(.7, Math.min(3, this.zoom * g / (gap || g))); gap = g; last = null; return; } if (!last) return; const k = .22 / this.zoom, dx = (e.clientX - last[0]) * k, dy = (e.clientY - last[1]) * k, dt = Math.max(e.timeStamp - last[2], 1) / 1000; this.lon -= dx; this.lat = Math.max(-75, Math.min(75, this.lat + dy)); this.vx = -dx / dt * .6 + this.vx * .4; this.vy = dy / dt * .6 + this.vy * .4; last = [e.clientX, e.clientY, e.timeStamp]; });
     const up = e => { down.delete(e.pointerId); last = null; this.held = false; this.touched = this.now(); c.classList.remove("drag"); }; c.addEventListener("pointerup", up); c.addEventListener("pointercancel", up);
     c.addEventListener("wheel", e => { e.preventDefault(); this.zoomTo = Math.max(.7, Math.min(3, this.zoomTo * Math.exp(-e.deltaY * .0015))); }, { passive: false });
-    c.addEventListener("dblclick", () => { this.zoomTo = 1; this.face(this.home); });
+    c.addEventListener("dblclick", () => { this.zoomTo = this.rest; this.face(this.home); });
   }
   face(p) { this.goal = { lat: Math.max(-40, Math.min(40, p.lat * .7)), lon: p.lon }; this.vx = this.vy = 0; }
   streak(from, to, { color = GREEN, life = 2.6, delay = 0, width = 1, bright = 1 } = {}) {
@@ -161,6 +165,7 @@ export class Globe {
       if (this.goal) { const k = 1 - Math.exp(-dt * 2.4), dl = ((this.goal.lon - this.lon + 540) % 360 + 360) % 360 - 180; this.lon += dl * k; this.lat += (this.goal.lat - this.lat) * k; if (Math.abs(dl) < .05) this.goal = null; }
       else if (!this.still && T - (this.touched || -9) > 4) { const sway = Math.sin(T * .05) * 38, want = this.home.lon + sway, dl = ((want - this.lon + 540) % 360 + 360) % 360 - 180; this.lon += dl * (1 - Math.exp(-dt * .35)); }
     } else this.goal = null;
+    const rest = this.w ? this.resting() : this.rest; if (rest !== this.rest) { this.zoomTo *= rest / this.rest; this.rest = rest; if (this.still) this.zoom = this.zoomTo; }      // the screen was turned
     this.zoom += (this.zoomTo - this.zoom) * (1 - Math.exp(-dt * (this.now() < 3 ? 2 : 9)));
     const a = -this.lon * D, b = this.lat * D, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
     this.m = [ca, sb * sa, -cb * sa, 0, cb, sb, sa, -sb * ca, cb * ca];
@@ -170,7 +175,7 @@ export class Globe {
     const attr = (P, n, s, st, off, div) => { const l = P.a(n); if (l < 0) return; g.enableVertexAttribArray(l); g.vertexAttribPointer(l, s, g.FLOAT, false, st * 4, off * 4); g.vertexAttribDivisor(l, div || 0); };
     let P = this.P.SPHERE; use(P); g.uniform1f(P.u.uShell, this.tight && this.fit ? 1.12 : 1.19); g.bindBuffer(g.ARRAY_BUFFER, this.quad); attr(P, "p", 2, 2, 0); g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
     g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE);
-    if (this.dots) { P = this.P.DOTS; use(P); g.uniform1f(P.u.uPx, Math.max(1.6, this.c.height * this.zoom * (this.fit || Math.min(1, asp * 1.1)) * .0040)); g.bindBuffer(g.ARRAY_BUFFER, this.dots); attr(P, "p", 3, 4, 0); attr(P, "s", 1, 4, 3); g.bindBuffer(g.ARRAY_BUFFER, this.tb); if (this.tinting > 0) { this.tinting -= dt; const k = 1 - Math.exp(-dt * 5); for (let i = 0; i < this.dotN; i++) this.tints[i] += (this.goalTint[i] - this.tints[i]) * k; g.bufferData(g.ARRAY_BUFFER, this.tints, g.DYNAMIC_DRAW); } attr(P, "tint", 1, 1, 0); g.drawArrays(g.POINTS, 0, this.dotN); }
+    if (this.dots) { P = this.P.DOTS; use(P); g.uniform1f(P.u.uSweep, this.still ? -1 : T % 8 / 8 * 2 * Math.PI); g.uniform1f(P.u.uPx, Math.max(1.6, this.c.height * this.zoom * (this.fit || Math.min(1, asp * 1.1)) * .0040)); g.bindBuffer(g.ARRAY_BUFFER, this.dots); attr(P, "p", 3, 4, 0); attr(P, "s", 1, 4, 3); g.bindBuffer(g.ARRAY_BUFFER, this.tb); if (this.tinting > 0) { this.tinting -= dt; const k = 1 - Math.exp(-dt * 5); for (let i = 0; i < this.dotN; i++) this.tints[i] += (this.goalTint[i] - this.tints[i]) * k; g.bufferData(g.ARRAY_BUFFER, this.tints, g.DYNAMIC_DRAW); } attr(P, "tint", 1, 1, 0); g.drawArrays(g.POINTS, 0, this.dotN); }
     this.hits = this.hits.filter(h => T < h.t + h.life);
     if (this.hits.some(h => T >= h.t)) { const a = new Float32Array(32).fill(-99), c = new Float32Array(32); this.hits.forEach((h, i) => { a.set([...h.v, h.t], i * 4); c.set([...h.c, h.life], i * 4); });
       P = this.P.MESH; use(P); g.uniform4fv(P.u["uHit[0]"], a); g.uniform4fv(P.u["uCol[0]"], c); g.bindBuffer(g.ARRAY_BUFFER, this.net); attr(P, "p", 3, 3, 0); g.drawArrays(g.LINES, 0, this.netN); }

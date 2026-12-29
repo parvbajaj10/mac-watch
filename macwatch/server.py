@@ -125,19 +125,20 @@ def edition():
     return max(int(os.stat(os.path.join(WEB, f)).st_mtime) for f, _ in FILES.values())
 
 
-def log(s, n=9, a=0, z=1 << 40):
-    """The newest events in plain words, repeats folded into one line. a and z: only between these times."""
+def log(s, n=0, a=0, z=1 << 40):
+    """The newest events in plain words, repeats folded into one line. a and z: only between these times.
+    Without n: for the list on the globe page, which folds 80 events at a time so that older lines stay in place."""
     rows, at = [], {}
     paths = {r["app"]: r["path"] or "" for r in s.q("SELECT app, path FROM apps")}
-    for r in s.q("SELECT ts, kind, text FROM events WHERE ts>=? AND ts<? ORDER BY id DESC LIMIT ?", a, z, 80 if n < 10 else 2000):
+    for i, r in enumerate(s.q("SELECT ts, kind, text FROM events WHERE ts>=? AND ts<? ORDER BY id DESC LIMIT ?", a, z, 2000 if n else 480)):
         app, uses, org = r["text"].partition(" uses ") if r["kind"] == "learn" else (r["text"], "", "")
-        key = (r["kind"], app); old = at.get(key)
+        key = (0 if n else i // 80, r["kind"], app); old = at.get(key)
         if old:
             old["n"] += 1
             if org and org not in old["orgs"]: old["orgs"].append(org)
         else: at[key] = dict(ts=r["ts"], kind=r["kind"], app=app, n=1, orgs=[org] if org else []); rows.append(at[key])
     out = []
-    for r in rows[:n]:
+    for r in rows[:n or 60]:
         text = r["app"]
         if r["orgs"]:
             what = "iPhone simulator" if "/CoreSimulator/" in paths.get(text, "") else about(text, paths.get(text, ""))
