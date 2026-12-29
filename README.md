@@ -34,6 +34,8 @@ You need macOS 13 or newer and Apple's command line tools (`xcode-select --insta
     ./mac-watch login on                optional: start at every login
     ./mac-watch phone on                optional: open it on your iPhone and iPad
 
+Or give this repository to Claude Code and ask it to set it up for you: [CLAUDE.md](CLAUDE.md) tells it how, and what to leave to you.
+
 For the first 24 hours it learns what is normal and stays quiet, except about malware.
 
 ## What works with what
