@@ -2,7 +2,7 @@
 
 How each part works, and how to set up the optional ones. For a first look, start with the [README](../README.md).
 
-[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
+[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
 
 ## Keys and commands
 
@@ -49,11 +49,20 @@ Make a Telegram bot with @BotFather and put its token into `.env` as `TELEGRAM_B
 
 Shown red: Feodo Tracker, Spamhaus DROP, URLhaus and, with a key, ThreatFox sites. For review only: C2IntelFeeds and ThreatFox addresses. All are compared on this Mac.
 
-URLhaus and ThreatFox sites list host names, so they only work once the Little Snitch helper is installed. Mac Watcher flags, Little Snitch blocks: see Blocking under Settings.
+URLhaus and ThreatFox sites list host names, so they only work once the Little Snitch helper is installed. Mac Watcher flags; a firewall [blocks](#blocking).
 
 ThreatFox needs a free key from [abuse.ch](https://auth.abuse.ch), in `.env` as `THREATFOX_KEY=`. Only entries marked 100% certain are used.
 
 DROP list (c) The Spamhaus Project.
+
+## Blocking
+
+Mac Watcher does not block. A firewall can, with the same lists. Settings shows the steps and the addresses to copy, for the one you have.
+
+- **LuLu**, free: open its settings, choose Lists, tick Block List and paste the address from Mac Watcher's Settings. LuLu takes one list, without address ranges, so this is URLhaus in a plain format: sites and addresses that spread malware right now. It loads the list again every day. LuLu asks about every new connection; to only use the list, turn on Passive Mode and choose to allow.
+- **Little Snitch**, paid: add each address as a new blocklist. It takes several lists, with ranges, and keeps them updated.
+
+Site names in Mac Watcher come from Little Snitch. LuLu keeps no log that other apps can read.
 
 ## Extra checks
 
@@ -66,6 +75,7 @@ DROP list (c) The Spamhaus Project.
 - While you were away: what was sent, who connected and what was used, after 30 minutes without a key press or mouse move.
 - An app whose developer changes or disappears. Must be seen twice, so an update in progress does not count.
 - A router replaced by another device in the middle of a connection.
+- A program that looks for 20 or more sites that do not exist within an hour. Some malware tries made-up names until its owner answers. macOS notes these lookups with the program but hides the names, so only the number is shown. Browsers are left out, and so are hours in which several programs fail at once, because that is the network. Over 17 hours and 20,000 lookups on a busy Mac no normal program went above 5. A program that does its own lookups is not seen.
 - A program without a known developer that contacts one place on a timer. On 30 days of history a timer rule for all apps would have flagged 32 normal ones, so signed programs are left out.
 - New trusted certificates, profiles, proxies, DNS servers, extensions; macOS protections being switched off.
 - A warning on the page when Little Snitch's log, the alert helper or a malware list goes quiet.

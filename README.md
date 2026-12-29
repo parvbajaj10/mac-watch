@@ -11,7 +11,7 @@
 - **Live globe:** every app's traffic, where it goes and how much. Replay any day that is still kept.
 - **Tree:** this Mac, its apps, the programs they run and the sites those contact. Click an app for its own page.
 - **First contact:** a new app going online, or a known app contacting a new company or country.
-- **Malware:** addresses and sites on public malware lists, compared on your Mac.
+- **Malware:** addresses and sites on public malware lists, compared on your Mac, and programs that keep trying made-up sites.
 - **Changes on your Mac:** startup items, permissions, open ports, SSH keys, browser extensions, Wi-Fi security, and who uses the camera, microphone or screen.
 - **Security holes:** out of date apps and packages, with buttons to update them.
 - **Data breaches:** at sites your apps contacted.
@@ -38,12 +38,15 @@ For the first 24 hours it learns what is normal and stays quiet, except about ma
 
 ## What works with what
 
-macOS alone gives you apps, places, amounts, first contacts, malware addresses, permissions, startup items, open ports, Wi-Fi, breaches, and camera, microphone and screen use. Everything below is optional.
+**You do not need to buy anything.** macOS alone gives you apps, places, amounts, first contacts, malware addresses, permissions, startup items, open ports, Wi-Fi, breaches, and camera, microphone and screen use. Without Little Snitch you see the company behind an address instead of the site name.
+
+Everything below is optional, and free or with a free plan unless a price is given.
 
 | Add | To get |
 |---|---|
-| [Little Snitch](https://www.obdev.at/products/littlesnitch/) | Site names, malware sites, blocked and incoming connections, 30 days of history |
-| [Micro Snitch](https://www.obdev.at/products/microsnitch/) | A camera or microphone that switches on without a named app |
+| [LuLu](https://objective-see.org/products/lulu.html) | [Blocks malware sites](docs/guide.md#blocking), the free way. Mac Watcher itself only tells you |
+| [Little Snitch](https://www.obdev.at/products/littlesnitch/), paid | Site names, malware sites, blocked and incoming connections, 30 days of history. It also blocks |
+| [Micro Snitch](https://www.obdev.at/products/microsnitch/), paid | A camera or microphone that switches on without a named app |
 | [Santa](https://northpole.dev) | Programs without a known developer that ran, and [programs that open saved passwords and cookies](docs/guide.md#who-opens-saved-passwords-and-cookies) |
 | [KnockKnock](https://objective-see.org/products/knockknock.html) | Rare kinds of startup items |
 | [Homebrew](https://brew.sh) | Outdated tools and apps, and their known security holes |
@@ -52,7 +55,9 @@ macOS alone gives you apps, places, amounts, first contacts, malware addresses, 
 | [Tailscale](https://tailscale.com) | The page on your iPhone and iPad, and [their traffic while you watch](docs/guide.md#on-your-iphone-and-ipad) |
 | [NextDNS](https://nextdns.io), free plan | [Sites your iPhone and iPad look up](docs/guide.md#site-log-for-iphone-and-ipad), day and night, away from home too |
 | A [Telegram](https://telegram.org) bot of your own | [Urgent alerts on your iPhone](docs/guide.md#urgent-alerts-on-your-iphone) |
-| [Claude Code](https://claude.com/claude-code) | An "Ask Claude" button that explains a finding |
+| [Claude Code](https://claude.com/claude-code), needs a Claude plan | An "Ask Claude" button that explains a finding |
+
+Little Snitch and Micro Snitch together cost about €63 once (December 2026, see [their shop](https://www.obdev.at/shop/index.html)).
 
 ## What leaves your Mac
 

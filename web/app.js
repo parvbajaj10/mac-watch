@@ -414,11 +414,18 @@ const views = {
     card.append(a, b); return [el("h3", "", "Urgent alerts on your iPhone"), el("p", "", "The message only says how many urgent findings there are. No app, site or name leaves this Mac."), card, el("h3", "", "Home city"), ...h, el("h3", "", "Malware lists"), ...l];
   },
   async block() {
-    const L = await get("/api/lists"), out = [el("p", "", `Every address this Mac contacts is compared with these lists on this Mac: ${L.checked} addresses checked, ${L.hits} matched. Mac Watcher flags matches. Little Snitch does the blocking once you add the same lists there, and it keeps them updated by itself.`)];
+    const L = await get("/api/lists"), snitch = L.wall === "Little Snitch", out = [el("p", "", `Every address this Mac contacts is compared with these lists on this Mac: ${L.checked} addresses checked, ${L.hits} matched. Mac Watcher flags matches. ` + (snitch ? "Little Snitch does the blocking once you add the same lists there, and it keeps them updated by itself." : "A firewall does the blocking, and LuLu is a free one."))];
     const all = el("details"), head = el("summary"), T = el("table"); all.open = true; head.append(el("b", "", `${L.feeds.length} lists`), el("span", "", `${count(L.feeds.reduce((s, f) => s + f.entries, 0))} entries`)); all.append(head, T); all.classList.add("lists"); out.push(all);
     L.feeds.forEach(f => { const r = T.insertRow(), c = r.insertCell(), old = el("p", f.stale || f.error ? "warn" : "dim", `${f.what}${f.sure ? "" : ", for review only, never blocked"}` + (f.own ? `, last updated by its maker ${when(f.own)}` : f.updated ? `, fetched ${when(f.updated)}` : "") + (f.stale ? ". Its maker has stopped adding to it, so it hardly protects any more" : "") + (f.error ? `. Last update failed: ${f.error}` : "")); c.append(el("b", "", f.name), old); r.insertCell().textContent = f.entries === 1 ? "1 entry" : `${count(f.entries)} entries`; });
-    out.push(el("h3", "", "Block automatically in Little Snitch")); out.push(el("p", "", "In Little Snitch, add a new blocklist and paste each address. You only do this once."));
-    for (const u of ["https://www.spamhaus.org/drop/drop.txt", "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt", "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts-online.txt"]) { const d = el("div", "item"), a = el("div"); a.append(el("code", "", u)); const b = btn("Copy", async () => { await navigator.clipboard.writeText(u); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1500); }); d.append(a, b); out.push(d); }
+    out.push(el("h3", "", "Block automatically" + (L.wall ? ` in ${L.wall}` : "")));
+    if (snitch) out.push(el("p", "", "In Little Snitch, add a new blocklist and paste each address. You only do this once."));
+    else {
+      const o = el("ol"), step = (...x) => { const l = el("li"); l.append(...x); o.append(l); }, go = el("a", "", "objective-see.org"); go.href = "https://objective-see.org/products/lulu.html"; go.target = "_blank"; go.rel = "noopener";
+      if (!L.wall) step("Install LuLu, a free open source firewall, from ", go, ".");
+      step("Open LuLu's settings and choose Lists. Tick Block List, paste the address below and press Return. LuLu loads the list again every day."); step("LuLu asks about every new connection. Rather not? Turn on Passive Mode under Mode and choose to allow. The list keeps blocking.");
+      out.push(o, el("p", "dim", "LuLu takes one list. This is the one from URLhaus: sites and addresses that spread malware right now."));
+    }
+    for (const u of snitch ? ["https://www.spamhaus.org/drop/drop.txt", "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt", "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts-online.txt"] : ["https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains-online.txt"]) { const d = el("div", "item"), a = el("div"); a.append(el("code", "", u)); const b = btn("Copy", async () => { await navigator.clipboard.writeText(u); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1500); }); d.append(a, b); out.push(d); }
     return out;
   },
   async home() {

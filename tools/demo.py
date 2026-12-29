@@ -13,7 +13,7 @@ from macwatch.store import Store
 from macwatch.updates import Updates
 
 PORT, NOW, rnd = 8790, int(time.time()), random.Random(4)
-nobody = lambda path: ("", "", "ok"); engine.signer = nobody; server.signer = nobody; server.about = lambda *a: ""       # no look at the programs really installed here
+nobody = lambda path: ("", "", "ok"); engine.signer = nobody; server.signer = nobody; server.about = lambda *a: ""; server.wall = lambda: "Little Snitch"       # no look at the programs really installed here
 # Public addresses of large services. Who contacts whom, when and how much is made up.
 SITES = {"github.com": "140.82.112.4", "apple.com": "17.253.144.10", "fonts.example": "142.250.72.14", "fastcdn.example": "104.16.132.229", "mailbox.example": "13.107.42.14", "cloudfiles.example": "162.125.248.18",
          "dailynews.example": "151.101.1.140", "songstream.example": "35.186.224.25", "backups.example": "177.71.128.10", "notes-sync.example": "13.112.0.10", "photofilters.example": "13.54.0.10", "forecast.example": "13.244.0.10", "teamchat.example": "13.126.0.10", "museum.example": "13.36.0.10"}

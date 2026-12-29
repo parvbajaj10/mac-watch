@@ -1,7 +1,7 @@
 import struct, socket, time, types
 import csv, datetime, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V
+from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
 from macwatch.apps import Known, about, app_name, real_path, signer, team
 from macwatch.engine import Engine, LEARN, regular
 from macwatch.feeds import Feeds, parse, parse_hosts
@@ -242,7 +242,8 @@ class Alerts(unittest.TestCase):
         c[0] += 3700; e.sample([row("U", "203.0.114.9")]); self.assertEqual(len(e.notices()), 1); e.s.x("UPDATE findings SET status='normal'"); c[0] += 3700; e.sample([row("U", "203.0.114.9")]); self.assertEqual(e.notices(), [])
 
     def test_signer(self):
-        self.assertEqual(signer("/bin/ls")[0], "apple"); self.assertEqual(signer("/Applications/Little Snitch.app")[0], "developer"); self.assertEqual(signer("/nope")[0], "unknown")
+        self.assertEqual(signer("/bin/ls")[0], "apple"); self.assertEqual(signer("/nope")[0], "unknown")
+        if os.path.exists("/Applications/Little Snitch.app"): self.assertEqual(signer("/Applications/Little Snitch.app")[0], "developer")
 
 
 class Guards(unittest.TestCase):
@@ -312,7 +313,7 @@ class Additions(unittest.TestCase):
             app("Good", "none"); g.makers(look); g.makers(look); g.makers(look); self.assertEqual(self.kinds(e), [("maker", "danger", "Good")])
             app("Good", "AAA"); g.makers(look); g.makers(look); app("Good", "CCC"); g.makers(look); g.makers(look); self.assertEqual(self.kinds(e)[1:], [("maker", "look", "Good")])
 
-    def test_team(self): self.assertEqual((team("/bin/ls"), team("/nope")), ("apple", None)); self.assertRegex(team("/Applications/Little Snitch.app"), "^[A-Z0-9]{10}$")
+    def test_team(self): self.assertEqual((team("/bin/ls"), team("/nope")), ("apple", None)); os.path.exists("/Applications/Little Snitch.app") and self.assertRegex(team("/Applications/Little Snitch.app"), "^[A-Z0-9]{10}$")
 
     def test_router_swap(self):
         e, c = engine(1_800_000_000); g = GU.Guard(e); g.check_router(("10.0.0.1", "a", "10.0.0.5"), 100); g.check_router(("10.0.0.1", "a", "10.0.0.5"), 110)
@@ -1607,6 +1608,42 @@ class Damage(unittest.TestCase):
         s = Store(self.p); s.copy(self.day(0)); real, s.db = s.db, types.SimpleNamespace(execute=lambda *a: types.SimpleNamespace(fetchone=lambda: ["row 3 missing"])); self.assertRaises(sqlite3.DatabaseError, s.copy, self.day(1)); self.assertEqual(len(s.copies()), 1); s.db = real
 
 
+class Seeking(unittest.TestCase):
+    """Lines as macOS 15 writes them."""
+    def setUp(self):
+        self.e, _ = engine(1_800_000_000); self.t = [0]; self.n = 0; self.at = {7: "/bin/ls", 8: "/Applications/Safari.app/Contents/MacOS/Safari", 9: "/usr/bin/python3"}; self.s = SK.Seek(self.e, clock=lambda: self.t[0], path=lambda p: self.at.get(p))
+    def ask(self, pid, who, name, answer="<none>", kind="A"):
+        self.n += 1; r = self.n
+        self.s.line(f"[R{r}] DNSServiceQueryRecord START -- qname: <mask.hash: 'x+/=='>, qtype: {kind}, flags: 0x1D000, interface index: 0, client pid: {pid} ({who}), name hash: {name}"); self.s.line(f"[R{r}->Q{r + 5}] Question assigned DNS service 13")
+        self.s.line(f"[R{r}->Q{r + 5}] DNSServiceQueryRecord result -- event: add, expired: no, ifindex: 0, name hash: {name}, type: {kind}, rdata: {answer}")
+    def many(self, pid, who, n, start=0, **k): [self.ask(pid, who, f"{i:x}", **k) for i in range(start, start + n)]
+    def cards(self): return self.e.s.q("SELECT app, level, status, why, detail FROM findings WHERE kind='seek'")
+    def test_twenty_names_in_an_hour(self):
+        self.many(7, "ls", 19); self.many(7, "ls", 19); self.assertEqual(self.cards(), []); self.many(7, "ls", 1, 19); f = self.cards(); self.assertEqual([(x["app"], x["level"], x["detail"]) for x in f], [("ls", "look", "/bin/ls")]); self.assertIn("looked for 20 sites that do not exist", f[0]["why"]); self.assertTrue(V.todo(dict(f[0], kind="seek", value="names"))[1].startswith("Not you?"))
+    def test_names_that_exist_or_are_only_missing_on_ipv6(self):
+        self.many(7, "ls", 40, answer="<mask.hash: 'abc=='>"); self.many(7, "ls", 40, kind="AAAA"); self.assertEqual(self.cards(), [])
+    def test_spread_over_the_day(self):
+        for i in range(60): self.ask(7, "ls", f"{i:x}"); self.t[0] += 240
+        self.assertEqual(self.cards(), [])
+    def test_browsers_are_left_out(self):
+        self.many(8, "Safari", 50); self.assertEqual(self.cards(), [])
+    def test_a_broken_network_is_no_alarm(self):
+        for i in range(30): [self.ask(p, w, f"{i:x}") for p, w in ((7, "ls"), (9, "python3"), (11, "Mail"), (12, "Music"))]
+        self.assertEqual(self.cards(), []); self.t[0] += 4000; self.many(7, "ls", 20, 100); self.assertEqual(len(self.cards()), 1)
+    def test_a_program_without_a_developer_is_urgent(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = d + "/evil"; open(p, "w").write("#!/bin/sh\n"); os.chmod(p, 0o755); self.at[7] = p; self.many(7, "evil", 20); f = self.cards(); self.assertEqual([x["level"] for x in f], ["danger"]); self.assertIn("without a known developer", f[0]["why"]); self.assertTrue(self.e.notices()[0]["urgent"])
+    def test_a_script_runner_keeps_its_own_name(self):
+        self.many(9, "python3", 20); f = self.cards(); self.assertEqual(f[0]["app"], "python3"); self.assertIn("which runs scripts and commands", f[0]["why"]); self.assertNotIn("part of macOS", f[0]["why"])
+    def test_gone_reused_and_strange(self):
+        self.many(77, "gone", 20); self.assertEqual([(x["app"], x["detail"]) for x in self.cards()], [("gone", "")]); self.at[78] = "/bin/ls"; self.many(78, "other", 20); self.assertEqual([x["detail"] for x in self.cards()], ["", ""])
+        for l in ("", "[R1]", "[R9->Q1] DNSServiceQueryRecord result -- event: add, name hash: 1, type: A, rdata: <none>", "x" * 9999): self.s.line(l)
+        for i in range(9000): self.s.line(f"[R{i}] DNSServiceQueryRecord START -- qname: x, qtype: A, flags: 0, client pid: 5 (a (b)), name hash: 1")
+        self.assertLessEqual(len(self.s.asked), 4001)
+    def test_silence_is_told(self):
+        said = lambda: any("no site lookups" in x for x in V.health(self.e, 1_800_000_000)); self.e.seek = self.s; self.t[0] = 3600; self.assertFalse(said()); self.t[0] = 4 * 3600; self.assertTrue(said()); self.ask(7, "ls", "1"); self.assertFalse(said())
+
+
 class Door(unittest.TestCase):
     caller, inside, cookie = "", V.phone_path("k" * 40), "mac_watch=" + V.sign("k" * 40, "browser")
     @classmethod
@@ -1621,6 +1658,18 @@ class Door(unittest.TestCase):
         except urllib.error.HTTPError as x: return x.code
     def test_reads(self):
         for p in ("/", "/app.js", "/api/state", "/api/findings", "/api/apps", "/api/lists", "/api/updates", "/api/access", "/api/away", "/api/replay", "/api/replay?at=1800000000", "/api/days", "/api/week", "/api/day?at=1800000000", "/api/search?q=ab", "/app.webmanifest", "/icon-180.png", "/splash-iphone-p.jpg", "/splash-ipad3-l.jpg"): self.assertEqual(self.ask(p), 200, p)
+    def test_advice_names_the_firewall_that_is_here(self):
+        real = V.wall; kinds = ("upload", "malware", "beat", "suspect", "first-country"); said = lambda k: " ".join(V.todo(dict(kind=k, app="Odd", value="203.0.113.9", why="", detail="", remote="", level="look")))
+        try:
+            for w in ("Little Snitch", "LuLu", ""):
+                V.wall = lambda: w
+                for k in kinds:
+                    t = said(k); self.assertEqual("Little Snitch" in t, w == "Little Snitch", (w, k)); self.assertEqual("In LuLu, add a rule for Odd" in t, w == "LuLu", (w, k)); self.assertEqual("LuLu is free" in t, w == "", (w, k)); self.assertNotIn("  ", t)
+                with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18787/api/lists", headers={"Cookie": self.cookie}), timeout=5) as r: self.assertEqual(json.load(r)["wall"], w)
+        finally: V.wall = real
+        have, V.os = V.os, types.SimpleNamespace(path=types.SimpleNamespace(exists=lambda p: p == "/Applications/LuLu.app"))
+        try: self.assertEqual(V.wall(), "LuLu"); V.os.path.exists = lambda p: True; self.assertEqual(V.wall(), "Little Snitch"); V.os.path.exists = lambda p: False; self.assertEqual(V.wall(), "")
+        finally: V.os = have
     def test_large_replies_are_compressed_when_asked(self):
         import gzip
         def got(path, **h):

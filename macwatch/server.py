@@ -37,6 +37,17 @@ def midnight():
     return int(datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
 
 
+def wall():
+    """The firewall that can block here: Little Snitch, or LuLu, which is free. Empty when there is none."""
+    return next((n for n in ("Little Snitch", "LuLu") if os.path.exists(f"/Applications/{n}.app")), "")
+
+
+def deny(app, what, snitch):
+    """One sentence on how to block it, in the words of the firewall that is here."""
+    w = wall()
+    return snitch if w == "Little Snitch" else f"In LuLu, add a rule for {app} that blocks {what}." if w else f"A firewall can block {what}. LuLu is free: see Settings, Block automatically."
+
+
 def todo(f):
     app = f["app"]
     if f["kind"] == "malware-phone" and (app == "App not known" or app.endswith(", probably")):
@@ -50,14 +61,16 @@ def todo(f):
     if f["kind"] == "backup":
         return ["Connect an external disk and choose it in System Settings, General, Time Machine.", "A disk about twice the size of what you want to keep is enough.", "Do you back up another way? Then mark it as expected and it stays quiet."]
     if f["kind"] == "upload":
-        return [f"Did you just send, back up or sync something with {app}? Then mark it as expected.", f"Not you? Quit {app}, and look under Apps where the data went.", "If you cannot explain it, deny the app in Little Snitch until you know."]
+        return [f"Did you just send, back up or sync something with {app}? Then mark it as expected.", f"Not you? Quit {app}, and look under Apps where the data went.", deny(app, "the app until you know", "If you cannot explain it, deny the app in Little Snitch until you know.")]
+    if f["kind"] == "seek":
+        return [f"Is {app} a network or security tool, or a script you ran? Then mark it as expected.", f"Not you? Quit {app}, and look at where it is stored before deleting it. The place is under Details.", "macOS hides which names were tried, so they cannot be shown here."]
     if f["kind"] == "keys":
         return ["Is it for shortcuts, typing help or remote control, and did you install it? Then mark it as expected.", f"Not you? Quit {app} and remove it under Input Monitoring and Accessibility in System Settings, Privacy & Security.", "Then change the passwords you typed since it appeared, from another device."]
     if f["kind"] == "malware":
         return [f"Quit {app} now. If it will not quit, use Force Quit or turn off Wi-Fi.",
                 f"Not something you installed? Move {app} to the Bin and check System Settings, General, Login Items for anything you do not know.",
                 f"Something you trust, like a browser? Then a website caused it: close that tab, and do not open anything it downloaded.",
-                "In Little Snitch, add a rule that denies this address for any app.",
+                deny(app, "this address", "In Little Snitch, add a rule that denies this address for any app."),
                 "If you typed a password into it, change that password from another device."]
     if f["kind"] == "remote" and app.split(" (")[0] in REMOTE_TOOLS:
         return ["Is this you, from another device? Then mark it as expected.", f"Not you? Quit {app} now. That ends the session.", f"Then change the password for {app} and for this Mac, or remove {app}."]
@@ -84,7 +97,7 @@ def todo(f):
     if f["kind"] == "maker":
         return [f"Did you just install or build this version of {app} yourself? Then mark it as expected.", f"Not you? Quit {app}, delete it, and download it again from its own website.", "Apps are sometimes sold to another company. A quick search for the name tells you."]
     if f["kind"] == "beat":
-        return ["Is it something you run or built yourself, like a monitor or sync script? Then mark it as expected.", f"Not you? Quit {app} and deny {f['value']} in Little Snitch.", "Then find what starts it in System Settings, General, Login Items & Extensions."]
+        return ["Is it something you run or built yourself, like a monitor or sync script? Then mark it as expected.", *([f"Not you? Quit {app} and deny {f['value']} in Little Snitch."] if wall() == "Little Snitch" else [f"Not you? Quit {app}.", deny(app, f["value"], "")]), "Then find what starts it in System Settings, General, Login Items & Extensions."]
     if f["kind"] == "router":
         return ["Did you restart or replace your router just now? Then mark it as expected.", "On public Wi-Fi? Leave that network. Someone may be passing your traffic through their own device.", "At home and nothing changed? Restart the router, and change its password."]
     if f["kind"] == "device":
@@ -122,8 +135,8 @@ def todo(f):
     if f["kind"] == "new-app":
         return ["Did you just install or run it? Then mark it as expected.", "Not you? Quit it, and look at where it is stored before deleting it."]
     if f["kind"] == "suspect":
-        return ["This list is not certain, so there is no need to panic.", f"If you do not know why {app} would contact this address, deny it in Little Snitch."]
-    return [f"Does it make sense for {app}? Then mark it as expected and it stays quiet.", "If not, deny it in Little Snitch. You can always undo that."]
+        return ["This list is not certain, so there is no need to panic.", *([f"If you do not know why {app} would contact this address, deny it in Little Snitch."] if wall() == "Little Snitch" else [f"If you do not know why {app} would contact this address, quit it.", deny(app, "this address", "")])]
+    return [f"Does it make sense for {app}? Then mark it as expected and it stays quiet.", *(["If not, deny it in Little Snitch. You can always undo that."] if wall() == "Little Snitch" else [f"If not, quit {app}.", deny(app, "this address", "")])]
 
 
 def health(e, now):
@@ -139,6 +152,7 @@ def health(e, now):
     if old: out.append(f"Malware list out of date: {', '.join(old)}")
     dead = [f["name"] for f in e.feeds.status if f["sure"] and f.get("stale") and not f.get("sleeps") and f["name"] not in old]      # it still downloads, but nobody adds to it any more
     if getattr(e, "breaches", None) and now - e.began > 7200 and now - e.breaches.at > 7 * 86400: out.append("The list of data breaches has not been updated for a week, so new ones go unseen")
+    if getattr(e, "seek", None) and e.seek.deaf(): out.append("macOS has noted no site lookups for hours, so a program that tries many made-up sites goes unseen")
     if dead: out.append(f"Malware list no longer updated by its maker: {', '.join(dead)}")
     return out
 
@@ -308,7 +322,7 @@ def api(e, path, qs):
     if path == "/api/updates":
         return e.updates.view()
     if path == "/api/lists":
-        return dict(feeds=e.feeds.status, checked=s.q("SELECT COUNT(*) n FROM remotes")[0]["n"],
+        return dict(feeds=e.feeds.status, wall=wall(), checked=s.q("SELECT COUNT(*) n FROM remotes")[0]["n"],
                     hits=s.q("SELECT COUNT(*) n FROM findings WHERE kind='malware'")[0]["n"])
     if path == "/api/replay":
         a = (qs.get("at") or [""])[0]; a = int(a) if re.fullmatch(r"[0-9]{1,11}", a) else int(time.time()) - 86400
