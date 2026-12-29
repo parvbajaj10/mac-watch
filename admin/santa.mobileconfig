@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>ClientMode</key>
+			<integer>1</integer>
+			<key>FileAccessPolicyPlist</key>
+			<string>/Library/Application Support/mac-watch/secrets.plist</string>
+			<key>PayloadDisplayName</key>
+			<string>Santa: monitor mode, and a list of files to watch</string>
+			<key>PayloadIdentifier</key>
+			<string>local.mac-watch.santa.6D6B2F0E-3C57-4B7B-9C58-0D2B6E0C5A11</string>
+			<key>PayloadType</key>
+			<string>com.northpolesec.santa</string>
+			<key>PayloadUUID</key>
+			<string>6D6B2F0E-3C57-4B7B-9C58-0D2B6E0C5A11</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Tells Santa to write down which programs open the files where browsers keep saved passwords and cookies. It records and never blocks.</string>
+	<key>PayloadDisplayName</key>
+	<string>Mac Watcher: Santa</string>
+	<key>PayloadIdentifier</key>
+	<string>local.mac-watch.santa</string>
+	<key>PayloadOrganization</key>
+	<string>Mac Watcher, on this Mac</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>0C7E5B52-93C1-4E0F-8E3E-5A6B2C1D9F22</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

@@ -34,7 +34,7 @@ class Quiet:
 
 
 def main():
-    hub = Hub(); feeds = Feeds(); feeds.status = [dict(name=f["name"], what=f["what"], sure=f.get("sure", True), n=n, updated=NOW - 1800, error=None, kind=f["kind"], url=f["url"]) for f, n in zip(FEEDS, (4, 1540, 62, 610, 380))]
+    hub = Hub(); feeds = Feeds(); feeds.status = [dict(name=f["name"], what=f["what"], sure=f.get("sure", True), entries=n, updated=NOW - 1800, error=None, kind=f["kind"], url=f["url"]) for f, n in zip(FEEDS, (4, 1540, 62, 610, 940, 320, 380))]
     e = Engine(Store(), Geo(), feeds, hub.publish); e.set_home(51.51, -0.13, "London"); e.s.set("started", NOW - 9 * 86400); e.s.set("learn_until", NOW)
     e.devices = Quiet(view=lambda *a: [dict(name="Mac", on=True)]); e.live = Quiet(view=lambda *a: None); e.away = Quiet(view=lambda *a: []); e.wifi = Quiet(); e.guard = Quiet(); e.extra = Quiet(typing=["Window Snapper"], backup=dict(name="Backup", ok=True, text="Time Machine is on, to Vault. The last one finished today"))
     hole = lambda name, have, to, n, worst, hot=(): dict(name=name, have=have, to=to, n=n, worst=worst, left=0, exploited=list(hot), evil=False); old = lambda name, have, new, **k: dict(name=name, have=have, new=new, since=0, **k)

@@ -24,7 +24,7 @@ BREWED = re.compile(r"(?:^|[./])(?:opt/homebrew|usr/local)/(?:Cellar|Caskroom)/"
 # Signs that mean more together. Installing any normal app gives two or three at once, so without a known developer they are urgent, and with one they share a calm card.
 SIGNS = {"new-app": ("new", "went online for the first time"), "tool": ("new", "went online for the first time"), "program": ("new", "was downloaded and ran"), "startup": ("stays", "starts by itself"),
          "permission": ("reaches", "was given a permission: {}"), "keys": ("reads", "can read what you type"), "door": ("opens", "lets other devices connect"), "beat": ("reports", "contacts {} on a timer"),
-         "upload": ("sends", "sent far more than usual"), "suspect": ("suspect", "contacted an address on a list of possible attackers"), "maker": ("maker", "has another developer than before")}
+         "upload": ("sends", "sent far more than usual"), "secrets": ("reads", "opened saved passwords or cookies"), "suspect": ("suspect", "contacted an address on a list of possible attackers"), "maker": ("maker", "has another developer than before")}
 REMOTE_TOOLS = {"Jump Desktop Connect", "AnyDesk", "TeamViewer", "TeamViewer Host", "RustDesk", "Splashtop Streamer", "ChromeRemoteDesktopHost"}
 
 
@@ -62,7 +62,7 @@ class Engine:
         self.last = {}
         if not self.s.get("started"):
             self.s.set("started", int(now())); self.s.set("learn_until", int(now()) + LEARN)
-        self.burst, self.waiting, self.sending = {}, {}, set()
+        self.burst, self.waiting, self.sending, self.trails = {}, {}, set(), {}
         self.home = self.s.get("home") or self._guess_home()
         self.knock_fails = 0
         if live: self.s.x("UPDATE uses SET end=start WHERE end IS NULL")      # left open by the last run: real length unknown
@@ -143,6 +143,7 @@ class Engine:
         self.check.beat("nettop")
         for r in rows:
             name, r["path"] = self.procs.app(r["pid"], r["short"]); r["app"] = self.known.name(r["path"], name); signer(r["path"])      # checked here, because it can take seconds and nothing may wait for it later
+            self.trail(app_name(self.procs.paths.get(r["pid"], "") or r["path"]).lstrip("-"), self.procs.chain(r["pid"]))
             self.check.missed += r["bin"] + r["bout"]
         if self.snitch_at and self.check.quiet("snitch") < 60 and "snitch" not in self.check.now:
             with self.lock:
@@ -150,6 +151,27 @@ class Engine:
                 if rows: self.held.append((int(self.now()), [dict(r) for r in rows]))
         else:
             self.release(); self.sample(rows)
+
+    def trail(self, leaf, via):
+        """Remembers who starts what, so the tree can show every step. Noted again after five minutes at most."""
+        now, key = int(self.now()), (leaf, " > ".join(via))
+        if not leaf or not via or now - self.trails.get(key, 0) < 300: return
+        if len(self.trails) > 3000: self.trails.clear()
+        self.trails[key] = now
+        with self.lock: self.s.x("INSERT INTO chains VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET last=excluded.last", *key, now, now)
+
+    def read(self, r):
+        """From Santa: a program opened the file where a browser keeps passwords or cookies. The browser itself and macOS's own services never get here."""
+        from .access import runner
+        path, owner, kind = r["path"], r["owner"], r["kind"]; sort, who = signer(path); name = self.known.name(path); tool = bool(runner(path)) or bool(runner(path.lower())) or path.startswith(("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/"))      # cp, cat or python can be anybody's
+        if sort == "apple" and not tool: return
+        if tool: name = os.path.basename(path)      # Python inside Xcode is still Python
+        above = self.procs.chain(r["ppid"]) if r.get("ppid", 0) > 1 else []; near = app_name(self.procs.paths.get(r.get("ppid", 0), "")).lstrip("-"); by = " > ".join(above + [near] if near and near not in above[-1:] else above); note = path + (f"\nStarted by {by}" if by else "")
+        with self.lock: self.s.x("INSERT INTO reads VALUES(?,?,?,1,?,?) ON CONFLICT DO UPDATE SET n=n+1, last=MAX(last,excluded.last)", path, owner, kind, r["ts"], r["ts"])
+        if kind == "keychain" and (sort in ("store", "developer", "apple")): return      # every signed app opens the Keychain for its own entries, and macOS guards the rest
+        what = "your Keychain, where passwords are kept" if kind == "keychain" else f"the {'saved passwords' if kind == 'passwords' else 'cookies'} of {'the browser ' if owner == 'Arc' else ''}{owner}"
+        if tool or sort in ("none", "unknown"): self.finding(r["ts"], "secrets", "danger", name, f"{owner} {kind}", "", f"{name}{', which runs scripts and commands,' if tool else ', a program without a known developer,' if sort == 'none' else ''} opened {what}" + (". Cookies can be enough to use your accounts without a password" if kind == "cookies" else ""), detail=note)
+        else: self.finding(r["ts"], "secrets", "look", name, f"{owner} {kind}", "", f"{name} opened {what} for the first time. {who}", detail=note)
 
     def release(self):
         """Counts what nettop saw while Little Snitch said nothing."""
@@ -419,7 +441,7 @@ class Engine:
             new = [f for f in self.s.q("SELECT id, kind, level, app, why FROM findings WHERE notified=0 AND status='open' ORDER BY id") if f["id"] not in self.sending]
             for f in [f for f in new if f["level"] == "danger"][:3]:
                 out.append(dict(title={"remote": "Someone connected to this Mac", "startup": "An unsigned program will start by itself", "maker": "An app lost its developer signature", "protection": "A Mac protection was turned off", "blind": "Mac Watcher cannot see everything",
-                                       "door": "An unsigned program opened this Mac to others", "wifi": "Your Wi-Fi is less protected than before", "patch": "A malicious package is on this Mac", "keys": "An unknown program can read what you type", "combo": "An unknown program does several unusual things", "way": "Someone may have opened a way into this Mac", "breach": "A site you use leaked passwords"}.get(f["kind"]) or f"{f['app']} contacted known malware", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
+                                       "door": "An unsigned program opened this Mac to others", "wifi": "Your Wi-Fi is less protected than before", "patch": "A malicious package is on this Mac", "keys": "An unknown program can read what you type", "combo": "An unknown program does several unusual things", "way": "Someone may have opened a way into this Mac", "breach": "A site you use leaked passwords", "secrets": "A program opened saved passwords or cookies"}.get(f["kind"]) or f"{f['app']} contacted known malware", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
             for f in [f for f in new if f["kind"] == "wifi" and f["level"] != "danger"]:       # only useful while you are still on it
                 out.append(dict(title="This Wi-Fi is not safe", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
             for f in [f for f in new if f["kind"] == "sitelog"][:3]:       # waiting hours with this would be the silence it warns about

@@ -64,7 +64,18 @@ def program(line):
     return dict(ts=calendar.timegm(time.strptime(m[1], "%Y-%m-%dT%H:%M:%S")), path=f["path"], url=f.get("quarantine_url", ""), blocked=f.get("decision") == "DENY", signed="cert_cn" in f)
 
 
-def programs(on_program, stop, path=PROGRAMS):
+def reading(line):
+    """One line about a watched file: who opened which browser's passwords or cookies."""
+    i = line.find(" action=FILE_ACCESS|")
+    if i < 0 or not line.endswith("\n"): return None
+    f = dict(p.split("=", 1) for p in line[i + 1:].rstrip("\n").split("|") if "=" in p); m = re.match(r"\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", line)
+    if not m or not f.get("processpath") or not f.get("policy_name", "").startswith("MacWatch"): return None
+    import calendar
+    name = os.path.basename(f.get("path", "")); kind = "keychain" if f["policy_name"] == "MacWatchKeychain" else "passwords" if name.startswith(("Login Data", "logins.json", "key4.db")) else "cookies"
+    return dict(ts=calendar.timegm(time.strptime(m[1], "%Y-%m-%dT%H:%M:%S")), ppid=int(f["ppid"]) if f.get("ppid", "").isdigit() else 0, path=f["processpath"], owner=f["policy_name"][8:], kind=kind)
+
+
+def programs(on_program, stop, path=PROGRAMS, on_read=lambda r: None):
     at, node = 0, None
     while not stop.wait(5):
         try:
@@ -76,5 +87,7 @@ def programs(on_program, stop, path=PROGRAMS):
                     line = f.readline()
                     if not line.endswith("\n"): break
                     at = f.tell(); p = program(line)
-                    if p: on_program(p)
+                    if p: on_program(p); continue
+                    r = reading(line)
+                    if r: on_read(r)
         except OSError: continue                   # Santa is not set up

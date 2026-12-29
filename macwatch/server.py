@@ -106,6 +106,14 @@ def todo(f):
     if f["kind"] == "way":
         return {"SSH key": ["Did you or a tool you use just add this key? Then mark it as expected.", "Not you? Turn off Remote Login in System Settings, General, Sharing. Then open ~/.ssh/authorized_keys and delete the line shown under Details.", "Change your Mac's password, and look at Review and Access for anything new around the same time."],
                 "Hosts file": ["Did you or a developer tool add this? Then mark it as expected.", "Not you? Open /etc/hosts and remove the lines shown under Details. They can send a website's name to somebody else's computer."]}.get(app, ["Did you change this, or did you just install a tool that needs it? Then mark it as expected.", "Not you? Look at what is shown under Details, undo it, and change your Mac's password."])
+    if f["kind"] == "secrets" and f["level"] == "danger":
+        return [f"Did you just run {app} yourself, or a script that backs up or moves a browser? Then mark it as expected.", "Not you? Turn off Wi-Fi first: whatever was copied may not have been sent yet.", "Look under Apps and Review for what started it, and delete that.", "From another device: change the passwords saved in that browser, and sign out everywhere on your most important accounts. That makes stolen cookies worthless."]
+    if f["kind"] == "secrets":
+        return [f"Did you just import bookmarks or passwords into {app}, or is it a password manager or backup? Then mark it as expected.", f"Not you? Quit {app} and delete it, then change the passwords saved in that browser from another device."]
+    if f["kind"] == "reach":
+        return ["In Telegram, check that the chat with your bot is still there and not blocked.", "Made a new token? Put it into .env as TELEGRAM_BOT_TOKEN.", "Then connect again under Settings, and send a test."]
+    if f["kind"] == "lost":
+        return ["Did you remove the profile or Santa on purpose? Then mark it as expected.", "Not you? Run sudo ./admin/secrets.sh in the Mac Watcher folder again, and look for anything new around that time.", "Malware sometimes switches off what could see it."]
     if f["kind"] == "breach":
         return (["Do you have an account there? Change its password. Type the address yourself, and do not use a link from an email.", "Used the same password anywhere else? Change it there too. That is how most accounts are taken over.", "Turn on two-step sign-in or a passkey for it.", "No account there? Then nothing of yours leaked, and you can mark it as expected."] if "Passwords leaked" in f["why"]
                 else ["Your password is not affected.", "Do you have an account there? Expect emails and messages that know your name or address, and do not follow links in them.", "No account there? Then mark it as expected."])
@@ -274,6 +282,7 @@ def api(e, path, qs):
         if d not in names(e): return None
         after = (qs.get("after") or [""])[0]
         return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None, now=int(time.time()), dns=e.lookups.view(d, bool(qs.get("report"))) if getattr(e, "lookups", None) else None)
+    if path == "/api/reach": return e.reach.view() if getattr(e, "reach", None) else dict(ready=False, on=False, waiting=False, why="", last=None)
     if path == "/api/tree":
         n = (qs.get("days") or ["0"])[0]; return tree.view(e, (qs.get("app") or [None])[0], min(int(n), 90) if n.isdigit() else 0)
     if path == "/api/sites":
@@ -505,6 +514,9 @@ def serve(e, hub, port, key=None, who=caller):
                     w = subject(e, b.get("app", ""), b.get("org", ""), b.get("finding", ""))
                     return self.send(200, explain.ask(e, *w)) if w else self.send(400, {"error": "bad request"})
                 if self.path == "/api/update": return self.send(200, {"ok": True}) if e.updates.click(str(b["what"]), str(b.get("name", ""))) else self.send(400, {"error": "bad request"})
+                if self.path == "/api/reach":
+                    do = {"connect": e.reach.connect, "test": e.reach.test, "off": e.reach.off}.get(b["do"]) if getattr(e, "reach", None) else None
+                    return self.send(200, do()) if do else self.send(400, {"error": "bad request"})
                 if self.path == "/api/act":      # these open or quit something on this Mac, so only its own page may ask
                     got = tree.act(e, str(b["what"]), str(b.get("app", ""))) if self.headers.get("Host") in allowed else None
                     return self.send(200, got) if got else self.send(400, {"error": "bad request"})

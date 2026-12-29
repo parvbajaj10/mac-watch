@@ -93,3 +93,10 @@ h1{font-size:15px}#big{font-size:68px;font-weight:600;letter-spacing:-.05em;marg
 .chips.flat{padding:0}.story{list-style:none;padding:0;border-left:1px solid #1f3a2d;margin-left:3px}.story li{position:relative;display:flex;gap:16px;padding:6px 0 6px 18px;font-size:12.5px;color:#c9d8d0}.story li:before{content:"";position:absolute;left:-4px;top:12px;width:7px;height:7px;border-radius:50%;background:#2c6f4b}.story li.bad:before{background:var(--red)}.story time{flex:none;width:130px;color:#71827a;font:11.5px/1.65 var(--mono)}
 @media(pointer:coarse){.branches summary,.branches .twig{padding-top:10px;padding-bottom:10px}.branches details details:before,.branches .twig:before{margin-top:16px}.story li:before{top:12px}}
 @media(max-width:699px){.branches details details,.branches .twig{padding-left:14px}.branches em{display:none}.branches b{flex:1}.story time{width:86px}.story li{gap:10px}.apphead .acts{width:100%}.pick input{flex-basis:100%}}
+/* programs in between, the day that answers, tabs that fit a phone */
+#tree .bead{fill:var(--bg);stroke:var(--green);stroke-width:1.4}#tree.on .bead:not(.hi){opacity:.15}.branches .step>summary b{font-weight:500;color:#b9c9c0}
+#time{pointer-events:auto;cursor:pointer;touch-action:pan-y;border-radius:3px}#time:focus-visible{outline:2px solid var(--green);outline-offset:4px}
+a.go{display:inline-block;padding:9px 14px;border-radius:6px;font:600 12px var(--sans);background:var(--green);color:#04130b;text-decoration:none}
+@media(max-width:699px){nav{gap:0}nav button{flex:1 0 auto;padding:9px 6px;font-size:12.5px}}
+.lists td{padding:10px 16px;vertical-align:top}.lists td b{font-weight:600;font-size:13px}.lists td p{font-size:12px;margin-top:1px}.lists td:last-child{white-space:nowrap}
+.apphead>div:first-child{flex:1 1 300px;min-width:0}.apphead>.acts{padding-top:2px}

@@ -5,7 +5,7 @@ from .geo import ROOT
 HELPER = os.path.join(ROOT, "Mac Watch.app")
 MISSED = 300_000        # bytes nettop must have seen before silence from Little Snitch counts as missing something
 NAMES = {"snitch": "Little Snitch's log", "nettop": "macOS's own connection list", "sensors": "The camera, microphone and screen log", "santa": "The Santa link", "micro": "Micro Snitch",
-         "access": "The checks of permissions, startup items and protections", "location": "The location reader", "upkeep": "The malware list updates", "knock": "The KnockKnock scan", "updates": "The update check", "places": "The check of backups and locations", "lookups": "The site log collector", "breaches": "The breach watch"}
+         "access": "The checks of permissions, startup items and protections", "location": "The location reader", "upkeep": "The malware list updates", "knock": "The KnockKnock scan", "updates": "The update check", "places": "The check of backups and locations", "lookups": "The site log collector", "breaches": "The breach watch", "reach": "The link to your iPhone"}
 LOST = {"breaches": "Breaches at sites you use go unseen", "lookups": "The sites your phone and iPad look up are not being collected", "snitch": "Blocked connections, incoming connections and site names are missing. macOS's own list covers the rest until it is back",
         "nettop": "Timing, and the stand-in for Little Snitch, are missing", "sensors": "Camera, microphone and screen use is not being recorded",
         "santa": "Programs without a known developer are not being recorded", "micro": "A camera or microphone switching on without a named app goes unseen"}

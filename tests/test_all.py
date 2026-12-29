@@ -1,7 +1,7 @@
 import struct, socket, time, types
 import csv, datetime, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V
+from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V
 from macwatch.apps import Known, about, app_name, real_path, signer, team
 from macwatch.engine import Engine, LEARN, regular
 from macwatch.feeds import Feeds, parse, parse_hosts
@@ -772,10 +772,10 @@ class Final(unittest.TestCase):
     def test_one_broken_check_is_noticed(self):
         from unittest import mock
         e, c = engine(1_800_000_000); clock = [0.0]; e.check = C.Check(e, lambda: clock[0]); a = A.Access(e); ran = []; ok = lambda n: mock.Mock(side_effect=lambda: ran.append(n), __qualname__=n)
-        e.wifi = mock.Mock(check=mock.Mock(side_effect=ValueError("x"), __qualname__="wifi")); e.away = mock.Mock(tick=ok("away")); e.guard = mock.Mock(check_router=ok("router"), check=ok("guard"), check_powers=ok("powers"), makers=ok("makers")); e.extra = mock.Mock(check_keys=ok("keys"), check_ways=ok("ways"), check_uploads=ok("uploads")); a.check_sessions = ok("sessions"); a.check_startup = ok("startup"); a.check_permissions = ok("permissions")
+        e.wifi = mock.Mock(check=mock.Mock(side_effect=ValueError("x"), __qualname__="wifi")); e.away = mock.Mock(tick=ok("away")); e.guard = mock.Mock(check_router=ok("router"), check=ok("guard"), check_powers=ok("powers"), makers=ok("makers")); e.extra = mock.Mock(check_keys=ok("keys"), check_ways=ok("ways"), check_reading=ok("reading"), check_uploads=ok("uploads")); a.check_sessions = ok("sessions"); a.check_startup = ok("startup"); a.check_permissions = ok("permissions")
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()): self.assertFalse(a.round(0))
-        self.assertEqual(len(ran), 11); self.assertNotIn("access", e.check.heard)                       # all the others still ran
+        self.assertEqual(len(ran), 12); self.assertNotIn("access", e.check.heard)                       # all the others still ran
         for f in ("nettop", "snitch"): e.check.beat(f)
         look = lambda: (e.check.beat("nettop"), e.check.look({}))
         clock[0] = 950; look(); look(); self.assertEqual([x["value"] for x in e.s.q("SELECT value FROM findings WHERE kind='blind' AND status='open'")], [C.NAMES["access"]])
@@ -1326,6 +1326,94 @@ class SiteLog(unittest.TestCase):
         try: self.assertRaises(urllib.error.HTTPError, urllib.request.build_opener(K.NoRedirect).open, urllib.request.Request(f"http://127.0.0.1:{srv.server_port}/a", headers={"X-Api-Key": "k"}))
         finally: srv.shutdown(); srv.server_close()
         self.assertEqual(got, ["/a"])
+
+
+class ToThePhone(unittest.TestCase):
+    """Urgent findings through your own Telegram bot."""
+    T = 1_800_000_000
+    def make(self, up=()):
+        e, c = engine(self.T); self.sent, self.up, self.err = [], list(up), None
+        def call(key, method, **q):
+            if self.err: raise self.err
+            if method == "getMe": return dict(username="my_bot")
+            if method == "getUpdates": return [u for u in self.up if u["update_id"] >= q["offset"]]
+            self.sent.append((q["chat_id"], q["text"])); return {}
+        e.reach = RE.Reach(e, call, lambda: "1:x"); return e, c, e.reach
+    def msg(self, n, text, chat=77, kind="private"): return dict(update_id=n, message=dict(text=text, chat=dict(id=chat, type=kind)))
+    def on(self, *a):
+        e, c, R = self.make(*a); code = R.connect()["link"].split("start=")[1]; self.up.append(self.msg(9, "/start " + code)); R.tick(); self.assertTrue(R.view()["on"]); self.sent.clear(); return e, c, R
+    def test_only_whoever_has_the_code(self):
+        e, c, R = self.make([self.msg(1, "/start"), self.msg(2, "/start wrong"), self.msg(3, "hello")]); R.tick(); link = R.connect()["link"]; self.assertTrue(link.startswith("https://t.me/my_bot?start=")); code = link.split("=")[1]; R.tick(); self.assertFalse(R.view()["on"]); self.assertEqual(self.sent, [])      # a stranger gets no answer
+        self.up += [self.msg(4, "/start " + code, 5, "group")]; R.tick(); self.assertFalse(R.view()["on"]); self.up += [self.msg(5, "/start " + code, 88), self.msg(6, "/start " + code, 99)]; R.tick(); self.assertEqual(e.s.get("reach_chat"), 88); self.assertEqual({x[0] for x in self.sent}, {88})
+    def test_old_link(self):
+        e, c, R = self.make(); code = R.connect()["link"].split("=")[1]; c[0] += 1801; self.up.append(self.msg(1, "/start " + code)); R.tick(); self.assertFalse(R.view()["on"]); self.assertFalse(R.view()["waiting"])
+    def test_says_how_many_and_nothing_else(self):
+        e, c, R = self.on(); e.alert("backup", "look", "Time Machine", "none", "calm"); R.tick(); self.assertEqual(self.sent, []); e.alert("malware", "danger", "Safari", "secret-site.com", "Safari contacted secret-site.com"); e.alert("way", "danger", "SSH key", "x", "A new key"); R.tick(); self.assertEqual(self.sent, [(77, "2 urgent findings. Open Mac Watcher to see what to do.")]); R.tick(); self.assertEqual(len(self.sent), 1)
+        for _, text in self.sent: self.assertNotIn("Safari", text); self.assertNotIn("secret", text)
+        e.alert("way", "danger", "SSH key", "y", "Another"); R.tick(); self.assertIn("1 urgent finding.", self.sent[-1][1])
+    def test_nothing_from_before(self):
+        e, c, R = self.make(); e.alert("malware", "danger", "X", "y", "z"); c[0] += 60; code = R.connect()["link"].split("=")[1]; self.up.append(self.msg(1, "/start " + code)); R.tick(); R.tick(); self.assertEqual(len(self.sent), 1)
+    def test_trouble_is_said_and_nothing_is_lost(self):
+        e, c, R = self.on(); e.alert("malware", "danger", "X", "y", "z"); self.err = urllib.error.URLError("down"); R.tick(); F = lambda: [f["status"] for f in e.s.q("SELECT status FROM findings WHERE kind='reach'")]; self.assertEqual(F(), []); c[0] += 31; self.err = None; R.tick(); self.assertEqual(len(self.sent), 1)
+        self.err = urllib.error.HTTPError("u", 403, "blocked", {}, None); e.alert("malware", "danger", "X", "y2", "z"); c[0] += 31; R.tick(); self.assertEqual(F(), ["open"]); self.assertIn("error", R.test()); self.err = None; c[0] += 61; R.tick(); self.assertEqual((F(), len(self.sent)), (["over"], 2)); R.off(); self.assertFalse(R.view()["on"])
+    def test_token(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = d + "/.env"; self.assertEqual(RE.token(p), "")
+            for text, want in (("TELEGRAM_BOT_TOKEN=12345678:" + "A" * 35 + "\n", "12345678:" + "A" * 35), ("TELEGRAM_BOT_TOKEN=nonsense/../x\n", ""), ("X=1\n", "")):
+                with open(p, "w") as f: f.write(text)
+                self.assertEqual(RE.token(p), want)
+
+
+class Opened(unittest.TestCase):
+    """Who opened saved passwords and cookies, from Santa's record."""
+    T = 1_800_000_000
+    LINE = "[2027-01-15T08:00:00.123Z] I santad: action=FILE_ACCESS|policy_version=mac-watch-1|policy_name=MacWatch{o}|path=/Users/me/Library/x/{f}|access_type=OPEN|decision=AUDIT_ONLY|pid=12|ppid=5|process=x|processpath={p}|uid=501|user=me|gid=20|group=staff\n"
+    def line(self, p, o="Chrome", f="Cookies"): return self.LINE.format(p=p, o=o, f=f)
+    def make(self, **who):
+        e, c = engine(self.T); old = EN.signer; self.addCleanup(lambda: setattr(EN, "signer", old)); EN.signer = lambda p: (who.get(p.split("/")[-1], "none"), "Who made it."); return e, c
+    def cards(self, e): return [(f["app"], f["level"], f["value"]) for f in e.s.q("SELECT * FROM findings WHERE kind='secrets' ORDER BY id")]
+    def test_reading_a_line(self):
+        r = X.reading(self.line("/x/evil")); self.assertEqual((r["path"], r["owner"], r["kind"], r["ts"]), ("/x/evil", "Chrome", "cookies", 1_800_000_000)); self.assertEqual([X.reading(self.line("/x/e", "Firefox", f))["kind"] for f in ("logins.json", "key4.db", "cookies.sqlite")], ["passwords", "passwords", "cookies"]); self.assertEqual(X.reading(self.line("/x/e", "Keychain", "login.keychain-db"))["kind"], "keychain")
+        for bad in ("", self.line("/x/e")[:-1], self.line("/x/e").replace("MacWatch", "Other"), self.line("")): self.assertIsNone(X.reading(bad))
+        self.assertIsNone(X.program(self.line("/x/e")))
+    def test_who_is_urgent(self):
+        e, c = self.make(cp="apple", photolibraryd="apple", Python="apple", OnePass="developer", evil="none")
+        for p in ("/Users/me/evil", "/bin/cp", "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python", "/System/Library/photolibraryd", "/Applications/OnePass.app/OnePass"): e.read(X.reading(self.line(p)))
+        self.assertEqual([(a, l) for a, l, _ in self.cards(e)], [("evil", "danger"), ("cp", "danger"), ("Python", "danger"), ("OnePass", "look")]); w = e.s.q("SELECT why FROM findings")[0]["why"]; self.assertIn("opened the cookies of Chrome", w); self.assertIn("without a password", w)
+        e.read(X.reading(self.line("/Applications/OnePass.app/OnePass"))); self.assertEqual(len(self.cards(e)), 4); self.assertEqual(e.s.q("SELECT n FROM reads WHERE path LIKE '%OnePass'")[0]["n"], 2); self.assertTrue(V.todo(dict(kind="secrets", level="danger", app="evil", value="", why=""))[1].startswith("Not you?"))
+    def test_says_what_started_it(self):
+        e, c = self.make(cp="apple"); e.procs.paths = {5: "-zsh", 4: "/Applications/Warp.app/x"}; e.procs.parents = {5: 4, 4: 1}; e.read(X.reading(self.line("/bin/cp"))); self.assertIn("Started by Warp > zsh", e.s.q("SELECT detail FROM findings")[0]["detail"])
+    def test_keychain_only_unknown_programs(self):
+        e, c = self.make(Slack="developer", evil="none"); [e.read(X.reading(self.line(p, "Keychain", "login.keychain-db"))) for p in ("/Applications/Slack.app/Slack", "/x/evil")]; self.assertEqual([x[0] for x in self.cards(e)], ["evil"])
+    def test_the_helper_passes_on_just_that(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if not os.path.exists(root + "/admin/santa-helper.sh"): self.skipTest("not here")
+        with open(root + "/admin/santa-helper.sh") as f: prog = f.read().split("awk -v", 1)[1].split("'", 1)[1].split("'", 1)[0]
+        with tempfile.TemporaryDirectory() as d:
+            out = d + "/out"; text = self.line("/x/evil") + self.line("/x/evil") + self.line("/x/evil", "Safari") + self.line("/x/evil", f="Login Data") + self.line("/x/e").replace("MacWatch", "Other") + "[2027-01-15T08:00:01.000Z] I santad: action=EXEC|decision=ALLOW|path=/x/tool|args=secret words\n[2027-01-15T08:00:01.000Z] I santad: action=EXEC|decision=ALLOW|cert_cn=Known|path=/x/known|args=a\n"
+            import subprocess; subprocess.run(["awk", "-v", "out=" + out, "-v", "size=0", "-v", "max=100000", prog], input=text, text=True, check=True)
+            with open(out) as f: got = f.readlines()
+        self.assertEqual(len(got), 4); self.assertNotIn("secret", "".join(got)); self.assertEqual([bool(X.reading(l)) for l in got], [True, True, True, False]); self.assertEqual(X.program(got[3])["path"], "/x/tool")
+    def test_policy_never_blocks(self):
+        import plistlib
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if not os.path.exists(root + "/admin/secrets.plist"): self.skipTest("not here")
+        with open(root + "/admin/secrets.plist", "rb") as f: w = plistlib.load(f)["WatchItems"]
+        self.assertGreater(len(w), 8); self.assertTrue(all(i["Options"]["AuditOnly"] and not i["Options"]["AllowReadAccess"] and i["Options"]["ParentDirectoryProtection"] == "disabled" for i in w.values()))
+        with open(root + "/admin/santa.mobileconfig", "rb") as f: p = plistlib.load(f); self.assertEqual(p["PayloadContent"][0]["ClientMode"], 1); self.assertFalse(p["PayloadRemovalDisallowed"])
+    def test_santa_stopped_watching(self):
+        e, c = engine(self.T); w = WA.Watch(e); say = lambda x: lambda: f">>> Watch Items\n  Enabled                                  | {x}\n>>> Telemetry\n"; F = lambda: [f["status"] for f in e.s.q("SELECT status FROM findings WHERE kind='lost'")]
+        for x, want in (("No", []), ("Yes", []), ("No", ["open"]), ("Yes", ["over"])): c[0] += 3601; w.check_reading(say(x)); self.assertEqual(F(), want, x)
+        c[0] += 3601; w.check_reading(lambda: None); self.assertIsNone(w.reading); self.assertEqual(F(), ["over"])
+
+
+class Steps(unittest.TestCase):
+    """Who started what."""
+    def test_chain(self):
+        P = D_.Procs(); P.at = time.time() + 99; P.paths = {5: "/Applications/Warp.app/x", 6: "/Applications/Warp.app/helper", 7: "-zsh", 8: "/x/npm", 9: "/x/node", 1: "/sbin/launchd", 20: "/x/a", 21: "/x/b"}; P.parents = {5: 1, 6: 5, 7: 6, 8: 7, 9: 8, 20: 21, 21: 20}; self.assertEqual(P.chain(9), ["Warp", "zsh", "npm"]); self.assertEqual(P.chain(5), []); self.assertEqual(P.chain(404), []); self.assertLessEqual(len(P.chain(20)), 8)      # a loop ends too
+    def test_kept_and_shown(self):
+        now = TR.midnight() + 7200; e, c = engine(now); e.sample([dict(row("Warp", "1.1.1.1", path="/Applications/Warp.app/x"), host="a.example.com", tool="/x/node")], ts=now); e.trail("node", ["Warp", "zsh", "npm"]); e.trail("node", ["Warp", "zsh", "npm"]); e.trail("Warp", []); self.assertEqual(len(e.s.q("SELECT * FROM chains")), 1); self.assertEqual(TR.view(e, "Warp")["via"], {"node": ["zsh", "npm"]})
+        a = TR.about_app(e, "Warp"); self.assertEqual((a["via"], a["by"]), ({"node": ["zsh", "npm"]}, [])); self.assertEqual(TR.between({"node": [["Warp", "zsh"]]}, "Other", "node"), []); e.trail("Warp", ["Finder"]); self.assertEqual(TR.about_app(e, "Warp")["by"], ["Finder"])
 
 
 class Leaks(unittest.TestCase):

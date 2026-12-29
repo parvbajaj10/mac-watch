@@ -13,7 +13,7 @@ export class Tree {
   keep(kids) { const r = this.rank; return [...kids].sort((a, b) => (r.get(a.id) ?? 1e6) - (r.get(b.id) ?? 1e6)); }
 
   draw(root, area, fresh) {
-    if (fresh || this.root !== root.id) { fresh = true; this.N.forEach(n => { n.el.remove(); n.link && n.link.remove(); n.beam && n.beam.remove(); }); this.N.clear(); this.rank.clear(); this.root = root.id; }
+    if (fresh || this.root !== root.id) { fresh = true; this.N.forEach(n => { n.el.remove(); n.link && n.link.remove(); n.beam && n.beam.remove(); (n.beads || []).forEach(b => b.remove()); }); this.N.clear(); this.rank.clear(); this.root = root.id; }
     const deep = n => n.kids && n.kids.length ? 1 + Math.max(...n.kids.map(deep)) : 0, D = deep(root), X = (D > 1 ? [0, .25, .53] : [0, .36]).map(k => area.x + k * area.w), leaves = [], seen = new Set();
     const walk = (n, d, up) => { n.d = d; n.up = up; if (!n.kids || !n.kids.length) { n.leaf = true; n.d = d === 0 ? 0 : D; leaves.push(n); } else n.kids.forEach(k => walk(k, d + 1, n)); }; walk(root, 0, null);
     let gap = 0; leaves.forEach((n, i) => { if (i && n.up !== leaves[i - 1].up) gap += 10; n.row = i; n.gap = gap; });
@@ -32,21 +32,22 @@ export class Tree {
       const text = (e, v) => { if (e.textContent !== v) e.textContent = v; }; if (n.leaf && n.up) { text(q.t, n.name); text(q.m, n.meta || ""); text(q.s, n.size || ""); q.el.style.width = area.x + area.w - x + "px"; } else { text(q.t.firstChild, n.name); text(q.s, n.size || ""); q.el.style.maxWidth = (X[n.d + 1] ?? area.x + area.w) - x - 46 + "px"; }
       q.el.style.left = x + "px"; q.el.style.top = n.y + "px"; q.x = x; q.y = n.y; q.at = order++; (n.kids || []).forEach(place);
     }; place(root);
-    this.N.forEach((q, id) => { if (!seen.has(id)) { q.el.remove(); q.link && q.link.remove(); q.beam && q.beam.remove(); this.N.delete(id); } });
+    this.N.forEach((q, id) => { if (!seen.has(id)) { q.el.remove(); q.link && q.link.remove(); q.beam && q.beam.remove(); (q.beads || []).forEach(b => b.remove()); this.N.delete(id); } });
     for (const q of this.N.values()) if (q.m) { q.m.style.visibility = ""; }
     const cut = [...this.N.values()].filter(q => q.m && q.m.scrollWidth > q.m.clientWidth + 1); cut.forEach(q => q.m.style.visibility = "hidden");      // half a word says nothing, and the note shows it in full
     const widths = new Map([...this.N.values()].map(q => [q, q.n.leaf ? 0 : q.el.offsetWidth]));      // read once, after everything is in place
     this.N.forEach(q => {
       if (!q.link) return; const u = q.n.up.q, a = u.x + widths.get(u) + 12, b = q.x - 9, m = a + (b - a) * .5, d = `M${a.toFixed(1)} ${u.y.toFixed(1)}C${m.toFixed(1)} ${u.y.toFixed(1)} ${m.toFixed(1)} ${q.y.toFixed(1)} ${b.toFixed(1)} ${q.y.toFixed(1)}`;
+      const via = q.n.via || [], key = d + via.length; if (q.key !== key) { q.key = key; (q.beads || []).forEach(b => b.remove()); q.beads = []; q.link.setAttribute("d", d); if (via.length) { const L = q.link.getTotalLength(); via.forEach((_, i) => { const p = q.link.getPointAtLength(L * (.12 + .8 * (i + 1) / (via.length + 1))), c = document.createElementNS(NS, "circle"); c.setAttribute("cx", p.x); c.setAttribute("cy", p.y); c.setAttribute("r", 2.4); c.setAttribute("class", "bead"); this.svg.append(c); q.beads.push(c); }); } }      // one bead for each program in between
       if (q.d !== d) { q.d = d; q.link.setAttribute("d", d); q.beam.setAttribute("d", d); } const c = `l ${q.n.tone || ""}`; if (q.link.getAttribute("class") !== c) q.link.setAttribute("class", c); q.link.style.strokeWidth = (.8 + 2.6 * Math.sqrt((q.n.n || 0) / most)).toFixed(2);
     });
     if (!this.still) this.N.forEach(q => { if (!q.fresh) return; const wait = fresh ? q.n.d * 170 + q.at * 9 : 0; q.el.animate([{ opacity: 0, translate: "-10px 0" }, { opacity: 1, translate: "0 0" }], { duration: 420, delay: wait, easing: "cubic-bezier(.2,.7,.2,1)", fill: "backwards" });
-      if (q.link) q.link.animate([{ strokeDasharray: "0 100" }, { strokeDasharray: "100 100" }], { duration: 620, delay: Math.max(0, wait - 170), easing: "cubic-bezier(.3,.6,.2,1)", fill: "backwards" }); });
+      if (q.link) q.link.animate([{ strokeDasharray: "0 100" }, { strokeDasharray: "100 100" }], { duration: 620, delay: Math.max(0, wait - 170), easing: "cubic-bezier(.3,.6,.2,1)", fill: "backwards" }); (q.beads || []).forEach((b, i) => b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: wait + 160 + i * 70, fill: "backwards" })); });
     this.N.forEach(q => q.fresh = false);
   }
 
   // Everything between the first light and this one stays bright, the rest steps back.
-  path(n) { this.box.classList.toggle("on", !!n); this.box.querySelectorAll(".hi").forEach(e => e.classList.remove("hi")); const lit = k => { k.q.el.classList.add("hi"); k.q.link && k.q.link.classList.add("hi"); }; if (!n) return; for (let k = n; k; k = k.up) lit(k); const down = k => (k.kids || []).forEach(c => { lit(c); down(c); }); down(n); }
+  path(n) { this.box.classList.toggle("on", !!n); this.box.querySelectorAll(".hi").forEach(e => e.classList.remove("hi")); const lit = k => { k.q.el.classList.add("hi"); k.q.link && k.q.link.classList.add("hi"); (k.q.beads || []).forEach(b => b.classList.add("hi")); }; if (!n) return; for (let k = n; k; k = k.up) lit(k); const down = k => (k.kids || []).forEach(c => { lit(c); down(c); }); down(n); }
 
   // A spark along the branches for traffic that happens right now: out to the site when sending, back when receiving.
   spark(id, out = true, bad = false) {

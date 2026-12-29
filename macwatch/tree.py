@@ -38,6 +38,20 @@ def sites(e, app, since):
     return sorted(out.values(), key=lambda x: (-x["bad"], -(x["o"] + x["i"])))
 
 
+def chains(e):
+    """{program: [who started it, step by step], the latest first}"""
+    out = {}
+    for r in e.s.slow("SELECT leaf, via FROM chains ORDER BY last DESC"): out.setdefault(r["leaf"], []).append(r["via"].split(" > "))
+    return out
+
+
+def between(ways, app, tool):
+    """The steps from an app to a program it runs, without those two."""
+    for via in ways.get(tool, ()):
+        if app in via: return via[len(via) - via[::-1].index(app):][:5]
+    return []
+
+
 def users(e):
     """{site: apps on this Mac that contacted it in the last month}. Added up again every minute at most."""
     at, got = getattr(e, "site_users", (0, {}))
@@ -59,7 +73,8 @@ def view(e, app=None, days=0):
     if app:
         if not e.s.q("SELECT 1 FROM apps WHERE app=?", app): return None
         rows = [dict(slim(x, day, who, broken), tool=x["tool"]) for x in sites(e, app, since)]
-        return dict(app=app, o=sum(x["o"] for x in rows), i=sum(x["i"] for x in rows), sites=rows[:60], n=len(rows))
+        ways, base = chains(e), e.known.base(app); via = {t: b for t in {x["tool"] for x in rows} - {""} if (b := between(ways, base, t))}
+        return dict(app=app, o=sum(x["o"] for x in rows), i=sum(x["i"] for x in rows), sites=rows[:60], n=len(rows), via=via)
     apps = e.s.slow("SELECT app, SUM(bout) o, SUM(bin) i, SUM(denied) d, MAX(minute) last FROM flows WHERE minute>=? GROUP BY app HAVING o+i>0 ORDER BY o+i DESC LIMIT 9", since)
     for a in apps:
         rows = sites(e, a["app"], since); a.update(sites=[slim(x, day, who, broken) for x in rows[:4]], n=len(rows))
@@ -98,7 +113,8 @@ def about_app(e, app):
     like = re.sub(r"([\\%_])", r"\\\1", app) + " %"; log = s.q(r"SELECT ts, kind, text FROM events WHERE text LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT 60", like)
     tot = s.q("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i, COALESCE(SUM(denied),0) d, COUNT(DISTINCT remote) r FROM flows WHERE app=? AND minute>=?", app, day)[0]
     past = {x["at"]: x["o"] for x in s.slow("SELECT (minute-?)/86400 at, SUM(bout) o FROM flows WHERE app=? AND minute>=? GROUP BY 1", midnight(13), app, midnight(13))}
-    return dict(app=app, about=about(app, path), path=path.replace(os.path.expanduser("~"), "~", 1), kind=kind, signer=line, first=min(r[0]["first"] or 1 << 40, seen or 1 << 40), totals=tot, days=[dict(at=midnight(13 - i), o=past.get(i, 0)) for i in range(14)],
+    by = next((v for v in chains(e).get(base, ()) if v != [base]), []); via = {r["tool"]: between(chains(e), base, r["tool"]) for r in s.slow("SELECT DISTINCT tool FROM tools WHERE app=?", app)}
+    return dict(by=by, via={k: v for k, v in via.items() if v}, app=app, about=about(app, path), path=path.replace(os.path.expanduser("~"), "~", 1), kind=kind, signer=line, first=min(r[0]["first"] or 1 << 40, seen or 1 << 40), totals=tot, days=[dict(at=midnight(13 - i), o=past.get(i, 0)) for i in range(14)],
                 where=s.q("""SELECT CASE WHEN r.near THEN '~near' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i FROM flows f JOIN remotes r USING(remote) WHERE f.app=? AND f.minute>=? AND (r.near OR r.cc<>'') GROUP BY 1 HAVING SUM(f.bout)>0 ORDER BY o DESC LIMIT 7""", app, day),
                 bins=s.q("SELECT (minute-?)/600 b, SUM(bout) o, SUM(bin) i, SUM(denied) d FROM flows WHERE app=? AND minute>=? GROUP BY b", day, app, day),
                 may=may, typing=bool(extra and any(mine(t) for t in getattr(extra, "typing", []))), ports=next((o["ports"] for o in getattr(acc, "openers", None) or [] if mine(o["app"])), ""), starts=sorted(set(start)),

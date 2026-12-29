@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS phone_flow(device TEXT, day INTEGER, app TEXT, remote
 CREATE TABLE IF NOT EXISTS phone_dns(device TEXT, day INTEGER, host TEXT, n INTEGER, first INTEGER, last INTEGER, PRIMARY KEY(device, day, host)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS day_totals(at INTEGER PRIMARY KEY, o INTEGER, i INTEGER, apps INTEGER);
 CREATE INDEX IF NOT EXISTS flow_app ON flows(app, minute);
+CREATE TABLE IF NOT EXISTS reads(path TEXT, owner TEXT, kind TEXT, n INTEGER, first INTEGER, last INTEGER, PRIMARY KEY(path, owner, kind)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chains(leaf TEXT, via TEXT, first INTEGER, last INTEGER, PRIMARY KEY(leaf, via)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS marks(app TEXT, remote TEXT, host TEXT, list TEXT, last INTEGER, PRIMARY KEY(app, remote, host)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS host_name ON hosts(host);
 CREATE TABLE IF NOT EXISTS beats(path TEXT, host TEXT, ts INTEGER, PRIMARY KEY(path, host, ts)) WITHOUT ROWID;
@@ -140,7 +142,7 @@ class Store:
         """Forgets everything older than 90 days. What stays: the names of your programs and their developers, and your settings."""
         now = int(time.time()); cut = now - days * 86400
         for table, col in (("flows", "minute"), ("phone_flow", "last"), ("events", "ts"), ("uses", "start"), ("hosts", "last"), ("tools", "last"), ("incoming", "last"), ("programs", "last"),
-                           ("findings", "last"), ("marks", "last"), ("explained", "ts"), ("phone_net", "last"), ("phone_dns", "last"), ("phone_use", "last")): self.x(f"DELETE FROM {table} WHERE {col}<?", cut)
+                           ("findings", "last"), ("marks", "last"), ("explained", "ts"), ("phone_net", "last"), ("phone_dns", "last"), ("reads", "last"), ("chains", "last"), ("phone_use", "last")): self.x(f"DELETE FROM {table} WHERE {col}<?", cut)
         self.x("DELETE FROM beats WHERE ts<?", now - 3 * 86400); self.x("DELETE FROM day_totals WHERE at<?", cut)
         if now - (self.get("pruned") or 0) < 86400: return
         # An address or a company goes when nothing that is left refers to it.

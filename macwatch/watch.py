@@ -95,7 +95,7 @@ LOCAL = re.compile(r"^hosts: (?:127\.|0\.0\.0\.0|::1|::|fe80|255\.255|10\.|192\.
 
 
 class Watch:
-    def __init__(self, engine): self.e, self.backup, self.typing, self.keys = engine, None, [], []
+    def __init__(self, engine): self.e, self.backup, self.typing, self.keys, self.reading, self.asked = engine, None, [], [], None, 0
 
     def check_ways(self, look=ways, version=build):
         """Malware likes these, because they keep working after it is gone. The first look only writes down what is there."""
@@ -115,6 +115,16 @@ class Watch:
         if new != known: s.set("ways", new)
         if os_ and s.get("ways_os") != os_: s.set("ways_os", os_)
         self.keys = [dict(name=v[0], since=v[1]) for v in new.get("SSH key", {}).values()]
+
+    def check_reading(self, look=lambda: output("/usr/local/bin/santactl", "status", timeout=20)):
+        """Is Santa still watching the files with saved passwords and cookies? Once an hour. If it was and now is not, that must not go unseen."""
+        s, now = self.e.s, int(self.e.now())
+        if now - self.asked < 3600: return
+        self.asked = now; m = re.search(r"Watch Items\s*\n\s*Enabled\s*\|\s*(Yes|No)", look() or "")
+        if not m: self.reading = None; return
+        on = m[1] == "Yes"; was = s.get("reading"); self.reading = on
+        if on: s.set("reading", True); self.e.over("lost", "Santa", "reading", "Santa watches saved passwords and cookies again")
+        elif was: self.e.alert("lost", "look", "Santa", "reading", "Santa no longer watches who opens saved passwords and cookies")
 
     def say(self, what, plus, gone):
         n, on = len(plus), 22 in getattr(getattr(self.e, "access", None), "doors", ()); level, value = "look", hashlib.sha256("\n".join(sorted(plus)).encode()).hexdigest()[:12]

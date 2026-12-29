@@ -236,17 +236,26 @@ def about(app, path):
 
 class Procs:
     def __init__(self):
-        self.paths, self.at, self.cache = {}, 0, {}
+        self.paths, self.at, self.cache, self.parents = {}, 0, {}, {}
 
     def refresh(self):
-        out = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True, errors="replace", timeout=15).stdout
-        new = {}
+        out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, errors="replace", timeout=15).stdout
+        new = {}; parents = {}
         for line in out.splitlines():
-            pid, _, path = line.strip().partition(" ")
-            if pid.isdigit():
-                new[int(pid)] = path.strip()
+            p = line.split(None, 2)
+            if len(p) == 3 and p[0].isdigit() and p[1].isdigit(): new[int(p[0])] = p[2].strip(); parents[int(p[0])] = int(p[1])
+        self.parents = parents
         self.cache = {p: v for p, v in self.cache.items() if new.get(p) == self.paths.get(p)}
         self.paths, self.at = new, time.time()
+
+    def chain(self, pid):
+        """Which programs started this one, the first of them first: Warp, zsh, npm. macOS's own starter is left out."""
+        out, p = [], self.parents.get(pid, 0)
+        while p > 1 and len(out) < 8:
+            path = self.paths.get(p, ""); name = app_name(path).lstrip("-")
+            if name and name != "launchd" and (not out or out[-1] != name): out.append(name)
+            p = self.parents.get(p, 0)
+        return out[::-1]
 
     def app(self, pid, short):
         if time.time() - self.at > 20 or (pid not in self.paths and time.time() - self.at > 1):
