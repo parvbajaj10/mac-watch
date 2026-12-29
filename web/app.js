@@ -46,7 +46,7 @@ let focus = null, R = null;
 const count = n => n.toLocaleString("en-GB"), dayOf = t => new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 async function look(name) {      // null is this Mac
   if (replay) stop(); focus = name; R = null; $("log").scrollTop = 0; places.clear(); globe.arcs = []; globe.sats = []; $("live").classList.toggle("device", !!name);
-  $("name").textContent = name ? `Your ${name}` : "Mac Watcher"; $("replay").textContent = name ? "Back to Mac" : "Replay the day"; $("open").textContent = name ? "Details" : "Open board";
+  $("name").textContent = name ? `Your ${name}` : "Mac Watcher"; say(name ? "Back to Mac" : "Replay the day"); $("open").textContent = name ? "Details" : "Open board";
   $("appsh").textContent = name ? "Busiest apps, today" : "Busiest apps, 15 minutes"; $("mode").classList.toggle("off", !!name); $("mode").textContent = name ? "Connecting" : "Live";
   await refresh(); if (name) await follow();
 }
@@ -119,12 +119,14 @@ globe.onframe = T => {
 $("globe").addEventListener("pointermove", e => mouse = [e.clientX, e.clientY]); $("globe").addEventListener("pointerleave", () => mouse = null);
 
 // ---- replay ----
+// the button shows an icon, so its words are the tooltip and what VoiceOver reads
+function say(t) { $("replay").textContent = t; $("replay").title = t === "Back to Mac" ? "" : t; }
 async function start(at) {
-  let rows; try { rows = await get("/api/replay" + (at ? "?at=" + at : "")); } catch { $("replay").textContent = "Could not load it"; setTimeout(() => $("replay").textContent = "Replay the day", 3000); return; } if (!rows.length) return;
+  let rows; try { rows = await get("/api/replay" + (at ? "?at=" + at : "")); } catch { if (!refresh.lost) { const m = $("mode"), bad = "Could not load it"; m.textContent = bad; m.classList.add("off"); setTimeout(() => { if (m.textContent === bad) { m.textContent = "Live"; m.classList.remove("off"); } }, 3000); } return; } if (!rows.length) return;
   const from = rows[0].t, to = at ? Math.min(at + 86400, Date.now() / 1000) : Date.now() / 1000, secs = Math.max(12, Math.min(60, (to - from) / 1440)); globe.arcs = []; places.clear();
-  $("replay").classList.add("on"); replay = { rows, i: 0, from, to, t0: globe.now(), secs }; $("replay").textContent = "Stop replay"; $("mode").textContent = at ? dayOf(at) : "Replay"; $("mode").classList.add("off");
+  $("replay").classList.add("on"); replay = { rows, i: 0, from, to, t0: globe.now(), secs }; say("Stop replay"); $("mode").textContent = at ? dayOf(at) : "Replay"; $("mode").classList.add("off");
 }
-function stop() { replay = null; $("replay").classList.remove("on"); $("replay").textContent = "Replay the day"; $("mode").textContent = "Live"; $("mode").classList.remove("off"); tick(); }
+function stop() { replay = null; $("replay").classList.remove("on"); say("Replay the day"); $("mode").textContent = "Live"; $("mode").classList.remove("off"); tick(); }
 function step(T) { const r = replay, k = (T - r.t0) / r.secs, t = r.from + k * (r.to - r.from); $("clock").textContent = hm(Math.min(t, r.to)); const batch = []; while (r.i < r.rows.length && r.rows[r.i].t <= t) batch.push(r.rows[r.i++]); if (batch.length) show(batch.slice(0, 60), .8); if (k > 1.04) stop(); }
 $("replay").onclick = () => focus ? look(null) : replay ? stop() : start();
 
