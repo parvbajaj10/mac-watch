@@ -1,5 +1,5 @@
 """Local web server. Answers only this Mac, only for its own page."""
-import hashlib, hmac, io, json, os, queue, re, secrets, select, socket, subprocess, threading, time
+import gzip, hashlib, hmac, io, json, os, queue, re, secrets, select, socket, subprocess, threading, time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -414,7 +414,10 @@ def serve(e, hub, port, key=None, who=caller):
         def send(self, code, body, kind="application/json"):
             if not isinstance(body, bytes):
                 body = json.dumps(body, separators=(",", ":")).encode()
+            small = len(body) > 4096 and kind.startswith(("application/json", "text/")) and re.search(r"\bgzip\b", self.headers.get("Accept-Encoding") or "")
+            if small: body = gzip.compress(body, 4)      # a day of traffic is 1.6 MB, a phone gets a tenth of that
             self.send_response(code)
+            if small: self.send_header("Content-Encoding", "gzip"); self.send_header("Vary", "Accept-Encoding")
             for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("Content-Security-Policy", CSP),
                          ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cross-Origin-Resource-Policy", "same-origin")):
                 self.send_header(k, v)

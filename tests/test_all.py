@@ -1621,6 +1621,13 @@ class Door(unittest.TestCase):
         except urllib.error.HTTPError as x: return x.code
     def test_reads(self):
         for p in ("/", "/app.js", "/api/state", "/api/findings", "/api/apps", "/api/lists", "/api/updates", "/api/access", "/api/away", "/api/replay", "/api/replay?at=1800000000", "/api/days", "/api/week", "/api/day?at=1800000000", "/api/search?q=ab", "/app.webmanifest", "/icon-180.png", "/splash-iphone-p.jpg", "/splash-ipad3-l.jpg"): self.assertEqual(self.ask(p), 200, p)
+    def test_large_replies_are_compressed_when_asked(self):
+        import gzip
+        def got(path, **h):
+            with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18787" + path, headers={"Cookie": self.cookie, **h}), timeout=5) as r: return r.headers, r.read()
+        h, plain = got("/app.js"); self.assertIsNone(h["Content-Encoding"]); self.assertEqual(int(h["Content-Length"]), len(plain))
+        h, small = got("/app.js", **{"Accept-Encoding": "gzip, br"}); self.assertEqual((h["Content-Encoding"], h["Vary"], int(h["Content-Length"])), ("gzip", "Accept-Encoding", len(small))); self.assertLess(len(small), len(plain) / 2); self.assertEqual(gzip.decompress(small), plain)
+        for p in ("/icon-180.png", "/api/days"): self.assertIsNone(got(p, **{"Accept-Encoding": "gzip"})[0]["Content-Encoding"], p)      # pictures and short replies go as they are
     def test_buttons_only_from_this_macs_own_page(self):
         ok = dict(X_Mac_Watch="1", Origin="http://127.0.0.1:18787"); type(self).caller = ""; bad = dict(what="rm", app="x"); self.assertEqual(self.ask("/api/act", bad, **ok), 400); self.assertEqual(self.ask("/api/act", bad), 403); self.assertEqual(self.ask("/api/act", bad, **dict(ok, Cookie="")), 401); self.assertEqual(self.ask("/api/act", dict(app="x"), **ok), 400)
         for p in ("/api/tree", "/api/tree?app=nobody", "/api/sites?app=x&days=9999999", "/api/sites?app=x&days=-1", "/tree.js"): self.assertIn(self.ask(p), (200, 404), p)

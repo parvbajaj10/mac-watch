@@ -129,14 +129,18 @@ $("globe").addEventListener("pointermove", e => { mouse = [e.clientX, e.clientY]
 // ---- replay ----
 // the button shows an icon, so its words are the tooltip and what VoiceOver reads
 function say(t) { $("replay").textContent = t; $("replay").title = t === "Back to Mac" ? "" : t; }
-async function start(at) {
+async function start(at) {      // the button answers at once; the day follows as soon as it is here
   if (replay) stop(); if (stage) setStage(false);      // a replay is told on the globe
-  let rows; try { rows = await get("/api/replay" + (at ? "?at=" + at : "")); } catch { if (!refresh.lost) { const m = $("mode"), bad = "Could not load it"; m.textContent = bad; m.classList.add("off"); setTimeout(() => { if (m.textContent === bad) { m.textContent = "Live"; m.classList.remove("off"); } }, 3000); } return; } if (only) rows = rows.filter(r => r.app === only); if (!rows.length) return;
-  const from = at || rows[0].t, to = at ? Math.min(at + 86400, Date.now() / 1000) : Date.now() / 1000, secs = Math.max(12, Math.min(60, (to - from) / 1440)); globe.arcs = []; places.clear();
-  $("replay").classList.add("on"); replay = { rows, i: 0, from, to, t0: globe.now(), secs }; say("Stop replay"); $("mode").textContent = at && S && at < S.day ? dayOf(at) : "Replay"; $("mode").classList.add("off");
+  const now = Date.now() / 1000, r = replay = { rows: null, i: 0, from: at || now - 86400, to: at ? Math.min(at + 86400, now) : now, t0: 0, secs: 12 }, b = $("replay"), m = $("mode");
+  b.classList.add("on", "wait"); say("Stop replay"); m.textContent = at && S && at < S.day ? dayOf(at) : "Replay"; m.classList.add("off"); $("clock").textContent = hm(r.from); r.now = r.from; if (chart.D) chart(chart.D);
+  for (const p of places.values()) p.at = Math.min(p.at, globe.now() - 39);      // the lights of now fade out, lines finish their way
+  let rows; try { rows = await get("/api/replay" + (at ? "?at=" + at : "")); } catch { if (replay !== r) return; stop(); if (!refresh.lost) { const bad = "Could not load it"; m.textContent = bad; m.classList.add("off"); setTimeout(() => { if (m.textContent === bad) { m.textContent = "Live"; m.classList.remove("off"); } }, 3000); } return; }
+  if (replay !== r) return;      // stopped, or another moment was chosen, while it loaded
+  if (only) rows = rows.filter(x => x.app === only); if (!rows.length) return stop();
+  if (!at) r.from = rows[0].t; r.secs = Math.max(12, Math.min(60, (r.to - r.from) / 1440)); r.rows = rows; r.t0 = globe.now(); b.classList.remove("wait");
 }
-function stop() { replay = null; $("replay").classList.remove("on"); say(only ? "Back to Mac" : "Replay the day"); if (chart.D) chart(chart.D); $("mode").textContent = "Live"; $("mode").classList.remove("off"); tick(); }
-function step(T) { const r = replay, k = (T - r.t0) / r.secs, t = r.from + k * (r.to - r.from); $("clock").textContent = hm(Math.min(t, r.to)); if (Math.floor(t / 120) !== Math.floor((r.now || 0) / 120)) { r.now = Math.min(t, r.to); if (chart.D) chart(chart.D); } const batch = []; while (r.i < r.rows.length && r.rows[r.i].t <= t) batch.push(r.rows[r.i++]); if (batch.length) show(batch.slice(0, 60), .8); if (k > 1.04) stop(); }
+function stop() { replay = null; $("replay").classList.remove("on", "wait"); say(only ? "Back to Mac" : "Replay the day"); if (chart.D) chart(chart.D); $("mode").textContent = "Live"; $("mode").classList.remove("off"); tick(); }
+function step(T) { const r = replay; if (!r.rows) return; const k = (T - r.t0) / r.secs, t = r.from + k * (r.to - r.from); $("clock").textContent = hm(Math.min(t, r.to)); if (Math.floor(t / 120) !== Math.floor((r.now || 0) / 120)) { r.now = Math.min(t, r.to); if (chart.D) chart(chart.D); } const batch = []; while (r.i < r.rows.length && r.rows[r.i].t <= t) batch.push(r.rows[r.i++]); if (batch.length) show(batch.slice(0, 60), .8); if (k > 1.04) stop(); }
 $("replay").onclick = () => replay ? stop() : focus || only ? look(null) : start();
 
 // ---- one app, and the tree ----
