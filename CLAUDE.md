@@ -45,5 +45,6 @@ Tests: `/usr/bin/python3 -W ignore -m unittest tests.test_all`, after `./setup.s
 - `node --check` misses errors in `web/*.js`, which are modules. Copy the file to a name ending in `.mjs` and check that.
 - `macwatch/sources.py` reads macOS and Little Snitch, `engine.py` turns that into findings, `store.py` is the database, `server.py` the page's data and the advice for each finding, `check.py` watches whether every source still reports. Each other file is one feature and says so in its first lines.
 - A new finding needs: a call to `alert` or `finding`, advice in `todo` in `server.py`, a test, and a line in the guide.
+- A new rule for what an AI agent did goes in `macwatch/flags.py`, with an example that must be flagged in `TRICKY` and one that must stay silent in `ORDINARY` in the tests.
 - No false alarms: measure a new rule on real history first, and leave out browsers and developer tools where they are normal.
 - Short, plain words in the interface. No new outside service without the person's yes.

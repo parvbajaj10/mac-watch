@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS phone_dns(device TEXT, day INTEGER, host TEXT, n INTE
 CREATE TABLE IF NOT EXISTS day_totals(at INTEGER PRIMARY KEY, o INTEGER, i INTEGER, apps INTEGER);
 CREATE INDEX IF NOT EXISTS flow_app ON flows(app, minute);
 CREATE TABLE IF NOT EXISTS reads(path TEXT, owner TEXT, kind TEXT, n INTEGER, first INTEGER, last INTEGER, PRIMARY KEY(path, owner, kind)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS agent_files(path TEXT PRIMARY KEY, node INTEGER, at INTEGER);
+CREATE TABLE IF NOT EXISTS agent_sessions(id TEXT PRIMARY KEY, title TEXT DEFAULT '', named INTEGER DEFAULT 0, folder TEXT, first REAL, last REAL);
+CREATE TABLE IF NOT EXISTS agent_steps(id TEXT PRIMARY KEY, session TEXT, kind TEXT, start REAL, end REAL, ok INTEGER, file TEXT, at INTEGER, n INTEGER, what TEXT, sub INTEGER);
+CREATE INDEX IF NOT EXISTS agent_step_time ON agent_steps(start);
+CREATE INDEX IF NOT EXISTS agent_step_session ON agent_steps(session, start);
+CREATE TABLE IF NOT EXISTS agent_net(session TEXT, step TEXT, tool TEXT, remote TEXT, host TEXT, first INTEGER, last INTEGER, o INTEGER, i INTEGER, how TEXT, PRIMARY KEY(session, step, tool, remote, host)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS agent_flags(session TEXT, kind TEXT, what TEXT, step TEXT, line INTEGER, first REAL, last REAL, n INTEGER, file TEXT, at INTEGER, size INTEGER, PRIMARY KEY(session, kind, what));
+CREATE TABLE IF NOT EXISTS agent_finds(finding INTEGER PRIMARY KEY, session TEXT, step TEXT, how TEXT);
 CREATE TABLE IF NOT EXISTS chains(leaf TEXT, via TEXT, first INTEGER, last INTEGER, PRIMARY KEY(leaf, via)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS marks(app TEXT, remote TEXT, host TEXT, list TEXT, last INTEGER, PRIMARY KEY(app, remote, host)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS host_name ON hosts(host);
@@ -97,7 +105,7 @@ class Store:
         self.db.row_factory = sqlite3.Row; sound(self.db)
         self.db.execute("PRAGMA journal_mode=WAL"); self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
-        self.db.execute("PRAGMA secure_delete=ON")          # deleted means overwritten, not just forgotten
+        self.db.execute("PRAGMA secure_delete=ON")          # blanks what is deleted in this file. The daily copies and an SSD may keep it a little longer
         have = [r[1] for r in self.db.execute("PRAGMA table_info(findings)")]
         for name, kind in (("notified", "INTEGER DEFAULT 0"), ("told", "INTEGER DEFAULT 0"), ("detail", "TEXT DEFAULT ''")):
             if name not in have: self.db.execute(f"ALTER TABLE findings ADD COLUMN {name} {kind}")

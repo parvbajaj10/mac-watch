@@ -48,12 +48,14 @@ def last(text):
 
 # ---- versions ----
 def numbers(v): return [int(x) for x in re.findall(r"\d+", re.split(r"[,+]", str(v))[0])[:4]]
-EARLY = re.compile(r"[^\d]{0,12}(\d+(?:\.\d+)*)[._-]?(?:(dev|alpha|beta|preview|pre|rc)[._-]?(\d*)|(a|b)(\d+))(?![a-z\d])", re.I)      # a letter alone, as in tmux 3.5a, comes after the release
+EARLY = re.compile(r"[^\d]{0,12}(\d+(?:\.\d+)*)[._-]?(?:(dev|alpha|beta|preview|pre|rc|next|canary|nightly|snapshot|experimental|insiders)[._-]?(\d*)|(a|b)(\d+))(?![a-z\d])", re.I)      # a letter alone, as in tmux 3.5a, comes after the release
 def order(v):
-    """1.2.0-rc.1 and 2.0b3 come before 1.2.0 and 2.0."""
+    """1.2.0-rc.1 and 2.0b3 come before 1.2.0 and 2.0. Python's 1.3.0.post1 comes after 1.3.0."""
+    m = re.match(r"([^+]*\d)[._-]?post[._-]?(\d*)(?![a-z\d])", str(v).strip(), re.I)
+    if m: a, x = order(m[1]); return a, (*x, 1 + int((m[2] or "0")[:9]))
     m = EARLY.match(str(v).strip())
     if not m: return numbers(v), (9, 0)
-    return numbers(m[1]), ({"dev": 0, "a": 1, "alpha": 1, "b": 2, "beta": 2, "pre": 3, "preview": 3, "rc": 3}[(m[2] or m[4]).lower()], int((m[3] or m[5] or "0")[:9]))
+    return numbers(m[1]), ({"a": 1, "alpha": 1, "b": 2, "beta": 2, "next": 2, "pre": 3, "preview": 3, "rc": 3}.get((m[2] or m[4]).lower(), 0), int((m[3] or m[5] or "0")[:9]))
 def older(a, b):
     (a, x), (b, y) = order(a), order(b); n = max(len(a), len(b))
     return bool(a and b) and (a + [0] * (n - len(a)), x) < (b + [0] * (n - len(b)), y)

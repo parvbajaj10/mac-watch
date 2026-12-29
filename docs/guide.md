@@ -2,7 +2,7 @@
 
 How each part works, and how to set up the optional ones. For a first look, start with the [README](../README.md).
 
-[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
+[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
 
 ## Keys and commands
 
@@ -17,10 +17,11 @@ Keys: `f` full screen, `r` replay the day, `t` tree or globe, `b` board. Drag to
 
 ## What you see
 
-- **Green** streaks are allowed traffic, **white** is an app's first contact with a company, **red** is blocked or known malware.
+- **Green** streaks are allowed traffic, **white** is an app's first contact with a company, **amber** belongs to an open alert, **red** is blocked or known malware.
 - A streak leaving home is data sent. A dimmer one arriving is data received.
 - Orbiting lights are your busiest apps. Your devices ride the outer shell.
 - A beam from an app to home is traffic served from near you. Its exact server location is not known, so no landing point is invented.
+- An app with an open alert has an amber light, with everything between it and your Mac. Out in the world only the streaks to the site the alert is about are amber, and that place keeps an amber dot. The tree shows the same. It ends when you have dealt with the card.
 - A country turns red if a blocked or malware address there was contacted in the last 30 minutes.
 
 ## One app, and the tree
@@ -89,6 +90,30 @@ Site names in Mac Watcher come from Little Snitch. LuLu keeps no log that other 
 ## Who opens saved passwords and cookies
 
 Optional, with Santa: `sudo ./admin/secrets.sh`, then install the profile that opens. Santa then writes down which programs open the files where browsers keep passwords and cookies. It never blocks and never reads what is in them. A program without a known developer, or a command like `cp` or `python`, is urgent. A known app gets one calm card the first time. Undo with `sudo ./admin/secrets.sh remove`.
+
+Playwright's test browsers open their own Keychain entry and carry no developer's signature. They get one calm card when they run from Playwright's own folder and Claude or a terminal started them. Anything else stays urgent.
+
+## What Claude Code did
+
+Claude Code keeps a record of every session in `~/.claude`. Mac Watcher reads it and lists only what deserves a look, with the exact command. Everything else is counted, not listed.
+
+| Flag | For example |
+|---|---|
+| Secrets | SSH and cloud keys, `.env` files, saved sign-ins, passwords from the Keychain |
+| Key in the chat | Keys and tokens, a password, card, Aadhaar and PAN numbers |
+| Hard to undo | A forced push, code made public, a script run straight from the internet, a macOS protection switched off |
+| Protected place | Administrator rights, shell profiles, startup items, macOS settings |
+| Deleted | Folders outside the project that the session did not make itself, `git reset --hard` |
+| Left this Mac | Uploads, published packages and releases, tunnels |
+| Stopped | What auto mode, your rules or you refused |
+
+It is the first line in Review. "Fine" hides that exact thing for good, with an Undo. Flags never alert your iPhone.
+
+- Nothing is installed into Claude Code and nothing is changed there. Kept here is when a command ran, where it stands in the record, and what was flagged about it. The words are read from Claude's own file when you open the page.
+- Of a key that was found only its last three characters are kept. On the page keys are hidden where they can be recognised.
+- Connections are linked to a session by the process itself ("seen by this Mac") or by the time ("probably"). A card in Review names the session behind it in the same way.
+- It reads commands, not what a script does inside. It sees Claude Code on this Mac, not sessions in the cloud. An agent could change its own record, but not what this Mac saw.
+- The rules are in `macwatch/flags.py`. When they change, older sessions are read again.
 
 ## Data breaches at sites you use
 
@@ -160,6 +185,10 @@ Your own browsers on this Mac just open the page. Other programs, other accounts
 
 - If Little Snitch's log, macOS's connection list, the sensor log, Santa or Micro Snitch stops reporting, you get an urgent alert and the page says "Watching, but not everything". It closes by itself when the source is back.
 - The checks of startup items, permissions, remote sessions and Wi-Fi run one by one, so one that fails does not stop the others. If they keep failing for 5 minutes, that is an urgent alert too.
+- If Santa's link runs but nothing arrives for 3 hours of use, or three times the longest pause seen so far, you are told.
+- If Tailscale's record of your iPhone's traffic cannot be read, the view falls back to the same Wi-Fi and the page says so.
+- A month before Tailscale signs out one of your devices you get a card, because after that the page would just stop opening there.
+- If Claude Code is in use but nothing could be read from its record for four days, the page says so.
 - Time in which Mac Watcher was not running is written in the log.
 - When it starts it first adds what Little Snitch logged in the last hours without it, such as the first minute after login. It also opens Micro Snitch once, which does not open at login by itself.
 - While Little Snitch is silent, macOS's own connection list fills in, including the first minute.
@@ -179,7 +208,7 @@ After a change to the two helpers: `sudo ./admin/update.sh`. It also deletes the
 
 ## KnockKnock and Santa
 
-KnockKnock (`brew install --cask knockknock`) scans everything that can start by itself, once a day, with its VirusTotal lookup off. Santa records every program that runs, online or not: `brew fetch --cask santa`, then `sudo ./admin/santa.sh`. It stays in Monitor mode. Only programs without a known developer are passed on, without what was typed after their name. Undo with `sudo ./admin/santa.sh remove`.
+KnockKnock (`brew install --cask knockknock`) scans everything that can start by itself, once a day, with its VirusTotal lookup off. Open KnockKnock once after installing it: until then macOS may hold it back. Santa records every program that runs, online or not: `brew fetch --cask santa`, then `sudo ./admin/santa.sh`. It stays in Monitor mode. Only programs without a known developer are passed on, without what was typed after their name. Undo with `sudo ./admin/santa.sh remove`.
 
 Never use `sfltool dumpbtm` here: it makes macOS ask for an administrator.
 
@@ -198,5 +227,5 @@ Everything in it is optional. Create a file `.env` in this folder, one line each
 - Tests, after `./setup.sh`: `/usr/bin/python3 -W ignore -m unittest tests.test_all`
 - The location list renews itself each month (about 92 MB). `./setup.sh` does it by hand
 - Rebuild the companion app: `./helper/build.sh`
-- `data/` holds your traffic history. It is private to your account and git ignores it. After 90 days everything about where and when is deleted and overwritten. The names of your programs and their developers stay, so that known ones are still known.
+- `data/` holds your traffic history. It is private to your account and git ignores it. After 90 days everything about where and when is deleted. The daily copies keep it for a few days more, and an SSD may hold on to deleted data for a while, which is why FileVault should be on. The names of your programs and their developers stay, so that known ones are still known.
 - One copy of the records a day, the last three are kept in `data/copies`. If the records are damaged at start, the newest good copy is used and you are told

@@ -2,7 +2,7 @@
 const D = Math.PI / 180;
 export const vec = (lat, lon, r = 1) => [r * Math.cos(lat * D) * Math.sin(lon * D), r * Math.sin(lat * D), r * Math.cos(lat * D) * Math.cos(lon * D)];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const GREEN = [.36, 1, .6], RED = [1, .33, .28], WHITE = [1, 1, 1], DIST = 3.6, FOV = 0.62;
+const GREEN = [.36, 1, .6], AMBER = [1, .64, .16], RED = [1, .33, .28], WHITE = [1, 1, 1], DIST = 3.6, FOV = 0.62;
 
 const HEAD = `#version 300 es
 precision highp float;
@@ -69,8 +69,8 @@ const MESH = [HEAD + `in vec3 p; uniform vec4 uHit[8]; uniform vec4 uCol[8]; out
   for(int i=0;i<8;i++){ float age=(uTime-uHit[i].w); if(age<0.||age>uCol[i].w) continue; float k=age/uCol[i].w, d=acos(clamp(dot(p,uHit[i].xyz),-1.,1.));
     c+=uCol[i].rgb*(exp(-d*d*20.)*pow(1.-k,1.6)+exp(-pow((d-k*.62)*13.,2.))*.7*(1.-k)*smoothstep(.62,.1,d)); } c*=f; }`, FRAG + `in vec3 c; void main(){ o=vec4(c*2.1,0.); }`];
 const BEAM = [HEAD + `in vec2 g; uniform vec3 uFrom,uTo; uniform float uA; out float t; out vec3 w; void main(){ vec3 n=normalize(uTo), u=normalize(cross(abs(n.y)>.99?vec3(1,0,0):vec3(0,1,0),n)), q=cross(n,u);
-  vec3 r=n*1.004+(u*cos(g.x)+q*sin(g.x))*.085; w=mix(uFrom,r,g.y); t=g.y; gl_Position=project(w); }`, FRAG + `in float t; in vec3 w; uniform float uA,uTime,uDist; void main(){ vec3 e=vec3(0,0,uDist), d=normalize(w-e); float b=dot(-e,d); vec3 n=e+d*b; if(dot(n,n)<1.&&distance(w,e)>b) discard;
-  float s=.55+.45*smoothstep(.35,.65,abs(fract(t*9.-uTime*.9)-.5)*2.); o=vec4(vec3(.22,.85,.48)*uA*s*(.05+.17*pow(1.-t,1.5)),0.); }`];
+  vec3 r=n*1.004+(u*cos(g.x)+q*sin(g.x))*.085; w=mix(uFrom,r,g.y); t=g.y; gl_Position=project(w); }`, FRAG + `in float t; in vec3 w; uniform float uA,uTime,uDist; uniform vec3 uC; void main(){ vec3 e=vec3(0,0,uDist), d=normalize(w-e); float b=dot(-e,d); vec3 n=e+d*b; if(dot(n,n)<1.&&distance(w,e)>b) discard;
+  float s=.55+.45*smoothstep(.35,.65,abs(fract(t*9.-uTime*.9)-.5)*2.); o=vec4(uC*uA*s*(.05+.17*pow(1.-t,1.5)),0.); }`];
 function mesh(n) {      // icosahedron, each face split n times, returned as line pairs
   const g = (1 + Math.sqrt(5)) / 2, V = [[-1, g, 0], [1, g, 0], [-1, -g, 0], [1, -g, 0], [0, -1, g], [0, 1, g], [0, -1, -g], [0, 1, -g], [g, 0, -1], [g, 0, 1], [-g, 0, -1], [-g, 0, 1]],
     F = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]], out = [], seen = new Set();
@@ -150,11 +150,11 @@ export class Globe {
     const a = vec(from.lat, from.lon), b = vec(to.lat, to.lon), an = Math.acos(Math.max(-1, Math.min(1, dot(a, b)))); if (an < .004) return;
     if (this.arcs.length >= this.max) this.arcs.shift();
     const t = this.now() + delay; this.arcs.push({ a, b, color, t, life, lift: Math.min(.55, .035 + an * .2), width, bright });
-    this.ripple(to, color, t + life / 1.45, .035 + .02 * width); const loud = color !== GREEN; this.hits.length < 8 || loud ? this.hit(to, color, t + life / 1.45, loud ? 1 : .22) : 0;
+    this.ripple(to, color, t + life / 1.45, .035 + .02 * width); const loud = color !== GREEN; this.hits.length < 8 || loud ? this.hit(to, color, t + life / 1.45, color === AMBER ? .55 : loud ? 1 : .22) : 0;
   }
   // Traffic that stays near home has no known landing point, so it is drawn between the app's light and home.
   link(sat, up, { color = GREEN, delay = 0, width = 1, bright = 1 } = {}) {
-    if (!sat.v || !this.m || this.arcs.length >= this.max) return; sat.beam = 1.4; const m = this.m, p = sat.v, s = [0, 3, 6].map(i => m[i] * p[0] + m[i + 1] * p[1] + m[i + 2] * p[2]), h = vec(this.home.lat, this.home.lon), t = this.now() + delay, life = 2;
+    if (!sat.v || !this.m || this.arcs.length >= this.max) return; sat.beam = 1.4; sat.glow = color; const m = this.m, p = sat.v, s = [0, 3, 6].map(i => m[i] * p[0] + m[i + 1] * p[1] + m[i + 2] * p[2]), h = vec(this.home.lat, this.home.lon), t = this.now() + delay, life = 2;
     this.arcs.push({ a: up ? s : h, b: up ? h : s, color, t, life, lift: .05, width, bright }); if (up) this.ripple(this.home, color, t + life / 1.45, .04);
   }
   ripple(p, color, at = this.now(), r = .05) { if (this.rings.length < 380) this.rings.push({ a: vec(p.lat, p.lon), color, t: at, life: 1.3, r }); }
@@ -187,7 +187,7 @@ export class Globe {
       g.uniform3fv(P.u.uU, U); g.uniform3fv(P.u.uV, V); g.drawArrays(g.LINE_STRIP, 0, 201);
       const an = (this.still ? 0 : T * (.075 - i * .008)) + i * 2.1, p = [0, 1, 2].map(j => U[j] * Math.cos(an) + V[j] * Math.sin(an)); s.v = p; s.shown = !this.hidden(p); if (s.shown) lights.push({ p, s }); });
     const hv = this.rot(vec(this.home.lat, this.home.lon)); if (this.facing(hv) > 0) { P = this.P.BEAM; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.cone); attr(P, "g", 2, 2, 0);
-      for (const { p, s } of lights) { s.beam = (s.beam || 0) * Math.exp(-dt * .9); if (s.beam > .03) { g.uniform3fv(P.u.uFrom, p); g.uniform3fv(P.u.uTo, hv); g.uniform1f(P.u.uA, Math.min(1, s.beam)); g.drawArrays(g.TRIANGLE_STRIP, 0, 82); } } }
+      for (const { p, s } of lights) { s.beam = (s.beam || 0) * Math.exp(-dt * .9); if (s.beam > .03) { g.uniform3fv(P.u.uFrom, p); g.uniform3fv(P.u.uTo, hv); g.uniform1f(P.u.uA, Math.min(1, s.beam)); g.uniform3fv(P.u.uC, s.glow && s.glow !== GREEN && s.glow !== WHITE ? s.glow.map(x => x * .85) : [.22, .85, .48]); g.drawArrays(g.TRIANGLE_STRIP, 0, 82); } } }
     this.arcs = this.arcs.filter(x => T < x.t + x.life); let n = 0; const A = this.aData;
     for (const x of this.arcs) { if (T < x.t) continue; A.set([...x.a, ...x.b, ...x.color, x.bright, x.t, x.life, x.lift, .0125 * x.width * Math.sqrt(this.zoom)], n * 14); n++; }
     if (n) { P = this.P.ARC; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.ribbon); attr(P, "g", 2, 2, 0); g.bindBuffer(g.ARRAY_BUFFER, this.ai); g.bufferData(g.ARRAY_BUFFER, A.subarray(0, n * 14), g.DYNAMIC_DRAW); attr(P, "A", 3, 14, 0, 1); attr(P, "B", 3, 14, 3, 1); attr(P, "c", 4, 14, 6, 1); attr(P, "k", 4, 14, 10, 1); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, this.ribbonN, n); }
@@ -201,12 +201,12 @@ export class Globe {
       d.q = d.q === undefined ? goal : d.q + Math.atan2(Math.sin(goal - d.q), Math.cos(goal - d.q)) * (d.on ? Math.max(ease, d.lit > .98 ? 1 : 0) : ease); const L = d.lit; d.v = at(d.q, .91 + .09 * L);
       if (L > .02) for (let j = 26; j > 0; j--) put(at(d.q + j * .0125), [.7, 1, .84], .34 * L * Math.pow(1 - j / 27, 1.8), [0, 0, .05 * (1 - j / 34), 2]);
       put(d.v, [.36 + .64 * L, .41 + .59 * L, .39 + .61 * L], .75 + .25 * L, [0, 0, .05 + L * (.03 + .006 * Math.sin(T * 2.1 + i)), 2]); });
-    for (const { p, s } of lights) put(p, s.hot ? RED : [.62, 1, .78], .95, [0, 0, .05, 2]);
+    for (const { p, s } of lights) put(p, s.hot ? RED : s.amber ? AMBER : [.62, 1, .78], .95, [0, 0, s.amber && !this.still ? .056 + .01 * Math.sin(T * 2.4) : .05, 2]);
     P = this.P.RING; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.quad); attr(P, "g", 2, 2, 0); g.bindBuffer(g.ARRAY_BUFFER, this.ri); g.bufferData(g.ARRAY_BUFFER, R.subarray(0, m * 11), g.DYNAMIC_DRAW); attr(P, "a", 3, 11, 0, 1); attr(P, "c", 4, 11, 3, 1); attr(P, "k", 4, 11, 7, 1); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, m);
     this.onframe(T);
   }
 }
-export { GREEN, RED, WHITE };
+export { GREEN, RED, WHITE, AMBER };
 /** Stands in when the browser has no WebGL2, so the numbers and the board still work. */
 export function flat() {
   const g = Object.fromEntries(Object.getOwnPropertyNames(Globe.prototype).filter(k => k !== "constructor").map(k => [k, () => {}])), t0 = performance.now();

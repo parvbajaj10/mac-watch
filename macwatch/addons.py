@@ -1,5 +1,5 @@
 """Two free tools that see what Mac watch cannot: KnockKnock (everything that can start by itself) and Santa (every program that runs)."""
-import json, os, re, subprocess, time
+import json, os, plistlib, re, subprocess, time
 
 KNOCK = "/Applications/KnockKnock.app/Contents/MacOS/KnockKnock"
 PROGRAMS = "/Library/Application Support/mac-watch/programs.log"
@@ -17,12 +17,21 @@ def scan():
     except ValueError: return None
 
 
+def mine(i):
+    """True for Mac Watcher's own login item. The command is read from the file itself, so a borrowed name or an edited file still counts as new."""
+    from .access import own
+    try:
+        with open(i["plist"], "rb") as f: return own(i["plist"], plistlib.load(f).get("ProgramArguments"))
+    except Exception: return False
+
+
 def items(data):
     """{id: (group, name, path, signed)}. The id survives updates that only change a version number."""
     out = {}
     for group, rows in data.items():
         if group in COVERED: continue
         for i in rows:
+            if mine(i): continue
             path = i.get("path") or i.get("command") or i.get("name", ""); status = (i.get("signature(s)") or {}).get("signatureStatus")
             out[f"{group}|" + re.sub(r"\d+(\.\d+)+", "*", path)] = (group, str(i.get("name") or os.path.basename(path)), path, None if status in (UNREADABLE, None) else status == 0)
     return out
@@ -75,9 +84,10 @@ def reading(line):
     return dict(ts=calendar.timegm(time.strptime(m[1], "%Y-%m-%dT%H:%M:%S")), ppid=int(f["ppid"]) if f.get("ppid", "").isdigit() else 0, path=f["processpath"], owner=f["policy_name"][8:], kind=kind)
 
 
-def programs(on_program, stop, path=PROGRAMS, on_read=lambda r: None):
+def programs(on_program, stop, path=PROGRAMS, on_read=lambda r: None, then=lambda: None, heard=lambda: None):
     at, node = 0, None
-    while not stop.wait(5):
+    while not stop.wait(2):      # soon enough to still find out who started a program
+        then()
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 st = os.fstat(f.fileno())
@@ -87,7 +97,7 @@ def programs(on_program, stop, path=PROGRAMS, on_read=lambda r: None):
                     line = f.readline()
                     if not line.endswith("\n"): break
                     at = f.tell(); p = program(line)
-                    if p: on_program(p); continue
+                    if p: heard(); on_program(p); continue
                     r = reading(line)
-                    if r: on_read(r)
+                    if r: heard(); on_read(r)
         except OSError: continue                   # Santa is not set up

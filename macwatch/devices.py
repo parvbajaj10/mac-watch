@@ -51,6 +51,16 @@ def parse(s, now):
     return out[:6]
 
 
+def ending(s, now, soon=30 * 86400):
+    """[(name, when)] of your own devices that Tailscale signs out within a month."""
+    me, out = s["Self"], []
+    for p in [me, *(s.get("Peer") or {}).values()]:
+        if p.get("UserID") != me.get("UserID") or not p.get("KeyExpiry"): continue
+        at = datetime.strptime(p["KeyExpiry"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        if now < at < now + soon: out.append((kind(p), at))
+    return out
+
+
 class Devices:
     """Asked only while somebody is looking at the page, at most every 12 seconds."""
     def __init__(self, engine, ask=lambda: tailscale("status", "--json")):
@@ -64,6 +74,21 @@ class Devices:
             if due: self.at = time.time(); self.job = threading.Thread(target=self.fetch, daemon=True); self.job.start()
         if due: self.job.join(wait)
         return self.now
+
+    def expiring(self):
+        """Once a day. When Tailscale signs a device out, the page stops opening there without a word, and that can be prevented once and for good."""
+        now = self.e.now(); s = self.e.s
+        if not s.get("phone") or now - (s.get("expiry_at") or 0) < 86400: return
+        r = self.ask()
+        try: got = ending(json.loads(r.stdout), now) if r is not None and r.returncode == 0 else None
+        except (ValueError, KeyError, TypeError, AttributeError): got = None
+        if got is None: return
+        s.set("expiry_at", int(now)); by = {}
+        for n, at in got: by[n] = min(at, by.get(n, at))
+        for f in s.q("SELECT value FROM findings WHERE kind='expiry' AND status='open'"):
+            if f["value"] not in by: self.e.over("expiry", "Tailscale", f["value"], f"Tailscale no longer signs out your {f['value']} soon")
+        for n, at in by.items():
+            day = datetime.fromtimestamp(at); self.e.alert("expiry", "look", "Tailscale", n, f"Tailscale signs out your {n} on {day.day} {day:%B}. After that this page no longer opens on your {'iPhone and iPad' if n == 'Mac' else n}")
 
     def fetch(self):
         r = self.ask()

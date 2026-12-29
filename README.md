@@ -15,6 +15,7 @@
 - **Changes on your Mac:** startup items, permissions, open ports, SSH keys, browser extensions, Wi-Fi security, and who uses the camera, microphone or screen.
 - **Security holes:** out of date apps and packages, with buttons to update them.
 - **Data breaches:** at sites your apps contacted.
+- **What Claude Code did:** [only what deserves a look](docs/guide.md#what-claude-code-did), with the exact command: secrets it opened, what it deleted, what left your Mac.
 - **Your iPhone and iPad:** the same page on both, and their own traffic too.
 
 Every finding says what to do. Most of what is normal stays out of your way: only urgent things alert at once.
@@ -57,7 +58,7 @@ Everything below is optional, and free or with a free plan unless a price is giv
 | [Tailscale](https://tailscale.com) | The page on your iPhone and iPad, and [their traffic while you watch](docs/guide.md#on-your-iphone-and-ipad) |
 | [NextDNS](https://nextdns.io), free plan | [Sites your iPhone and iPad look up](docs/guide.md#site-log-for-iphone-and-ipad), day and night, away from home too |
 | A [Telegram](https://telegram.org) bot of your own | [Urgent alerts on your iPhone](docs/guide.md#urgent-alerts-on-your-iphone) |
-| [Claude Code](https://claude.com/claude-code), needs a Claude plan | An "Ask Claude" button that explains a finding |
+| [Claude Code](https://claude.com/claude-code), needs a Claude plan | An "Ask Claude" button that explains a finding. What it did is listed without asking Claude anything |
 
 Little Snitch and Micro Snitch together cost about €63 once (December 2026, see [their shop](https://www.obdev.at/shop/index.html)).
 

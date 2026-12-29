@@ -5,8 +5,8 @@ from .geo import ROOT
 HELPER = os.path.join(ROOT, "Mac Watch.app")
 MISSED = 300_000        # bytes nettop must have seen before silence from Little Snitch counts as missing something
 NAMES = {"snitch": "Little Snitch's log", "nettop": "macOS's own connection list", "sensors": "The camera, microphone and screen log", "santa": "The Santa link", "micro": "Micro Snitch",
-         "access": "The checks of permissions, startup items and protections", "location": "The location reader", "upkeep": "The malware list updates", "knock": "The KnockKnock scan", "updates": "The update check", "places": "The check of backups and locations", "lookups": "The site log collector", "seek": "The count of lookups for sites that do not exist", "breaches": "The breach watch", "reach": "The link to your iPhone"}
-LOST = {"seek": "A program that tries many made-up sites goes unseen", "breaches": "Breaches at sites you use go unseen", "lookups": "The sites your phone and iPad look up are not being collected", "snitch": "Blocked connections, incoming connections and site names are missing. macOS's own list covers the rest until it is back",
+         "access": "The checks of permissions, startup items and protections", "location": "The location reader", "upkeep": "The malware list updates", "knock": "The KnockKnock scan", "updates": "The update check", "places": "The check of backups and locations", "lookups": "The site log collector", "seek": "The count of lookups for sites that do not exist", "breaches": "The breach watch", "reach": "The link to your iPhone", "agents": "The agent recorder"}
+LOST = {"agents": "What Claude Code does is not linked to its sessions", "seek": "A program that tries many made-up sites goes unseen", "breaches": "Breaches at sites you use go unseen", "lookups": "The sites your phone and iPad look up are not being collected", "snitch": "Blocked connections, incoming connections and site names are missing. macOS's own list covers the rest until it is back",
         "nettop": "Timing, and the stand-in for Little Snitch, are missing", "sensors": "Camera, microphone and screen use is not being recorded",
         "santa": "Programs without a known developer are not being recorded", "micro": "A camera or microphone switching on without a named app goes unseen"}
 PROCESS = {"snitch": "littlesnitch log-traffic --stream", "santa": "/mac-watch-santa.sh", "micro": "/Micro Snitch.app/Contents/MacOS/Micro Snitch"}
@@ -30,6 +30,16 @@ class Check:
         self.heard[source] = self.clock()
         if source == "snitch": self.missed = 0
 
+    def santa(self):
+        """Santa recorded something. The longest pause so far shows what is normal on this Mac."""
+        gap = int(self.quiet("santa")); self.beat("santa")
+        if gap > (self.e.s.get("santa_gap") or 0) + 60: self.e.s.set("santa_gap", gap)
+
+    def mute(self):
+        """Its link runs, yet nothing arrives: Santa may write its record differently since an update. Needs two days of records to know what is normal."""
+        first = self.e.s.q("SELECT MIN(first) t FROM programs")[0]["t"]
+        return bool(first) and self.e.now() - first > 2 * 86400 and self.quiet("santa") > max(3 * 3600, 3 * (self.e.s.get("santa_gap") or 0))
+
     def quiet(self, source):
         return self.clock() - self.heard.get(source, self.began)
 
@@ -45,6 +55,7 @@ class Check:
         for k, on in found.items():
             if on and k not in seen: seen.add(k); s.set("sources", sorted(seen))
             if k in seen and not on: bad[k] = "is not running"
+            elif k == "santa" and on and self.mute(): bad[k] = "is running but has recorded nothing for hours"
         for name, (n, at) in list(self.broken.items()):
             if self.clock() - at > 180: del self.broken[name]
             elif n >= 3: bad.setdefault(name, "keeps failing")

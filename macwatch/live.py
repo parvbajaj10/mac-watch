@@ -172,10 +172,34 @@ def server_name(d):
         i = 43; i += 1 + d[i]; i += 2 + struct.unpack(">H", d[i:i + 2])[0]; i += 1 + d[i]; end = i + 2 + struct.unpack(">H", d[i:i + 2])[0]; i += 2
         while i + 4 <= min(end, len(d)):
             t, n = struct.unpack(">HH", d[i:i + 4]); i += 4
-            if t == 0: return clean(d[i + 5:i + 5 + struct.unpack(">H", d[i + 3:i + 5])[0]].decode("ascii", "replace"))
+            if t == 0: k = struct.unpack(">H", d[i + 3:i + 5])[0]; return clean(d[i + 5:i + 5 + k].decode("ascii", "replace")) if len(d) >= i + 5 + k else ""      # half a name would be another site
             i += n
     except (IndexError, struct.error): pass
     return ""
+
+
+class Hellos:
+    """The first message of a secure connection often comes in two pieces, with the site's name in the second. This puts them together."""
+    def __init__(self): self.open = collections.OrderedDict()
+
+    def name(self, flow, rest):
+        """flow: the two ends. rest: a TCP packet going out."""
+        if len(rest) <= 20: return ""
+        seq, d = struct.unpack(">I", rest[4:8])[0], rest[(rest[12] >> 4) * 4:]
+        at, got = self.open.get(flow) or (seq, None); off = (seq - at) & 0xffffffff
+        if got is None or off > 16384:
+            if len(d) < 6 or d[0] != 22 or d[5] != 1: return ""
+            if len(d) >= 5 + struct.unpack(">H", d[3:5])[0]: return server_name(d)
+            at, got, off = seq, {}, 0; self.open[flow] = at, got
+            if len(self.open) > 200: self.open.popitem(last=False)
+        if d: got[off] = max(d, got.get(off, b""), key=len)
+        whole = b""
+        for o in sorted(got):
+            if o > len(whole): break                # a piece in between is still on its way
+            whole += got[o][len(whole) - o:]
+        n = server_name(whole)
+        if n or len(whole) >= 5 + struct.unpack(">H", whole[3:5])[0] or len(got) > 12: del self.open[flow]
+        return n
 
 
 def routed(d):
@@ -283,7 +307,7 @@ def address(device, ask=tailscale):
 
 
 class Live:
-    def __init__(self, engine): self.e, self.lock, self.asked, self.state, self.busy, self.new, self.seq = engine, threading.Lock(), {}, {}, set(), collections.deque(maxlen=400), 0
+    def __init__(self, engine): self.e, self.lock, self.asked, self.state, self.busy, self.new, self.seq, self.blocked = engine, threading.Lock(), {}, {}, set(), collections.deque(maxlen=400), 0, False      # blocked: Tailscale's capture could not be read
 
     # ---- what the page asks ----
     def look(self, device):
@@ -320,7 +344,9 @@ class Live:
             if known.get(device) != udid: self.e.s.set("phones", {**known, device: udid})
             try: return self.cable(device, link)
             finally: link.close()
-        if self.through(device): return
+        try:
+            if self.through(device): return
+        except (OSError, ValueError, IndexError, struct.error): self.blocked = (self.state.get(device) or {}).get("mode") != "mac"      # Tailscale may change its capture any day. The same Wi-Fi still works
         if device not in known: return self.say(device, "setup")
         rec = record(known[device])
         if not rec: return self.say(device, "setup")
@@ -348,7 +374,7 @@ class Live:
         finally: self.save(device, got)
 
     def cable(self, device, link):
-        names, hosts = self.names(link), collections.OrderedDict(); p = link.start("com.apple.pcapd"); self.say(device, "", "cable")
+        names, hosts, hello = self.names(link), collections.OrderedDict(), Hellos(); p = link.start("com.apple.pcapd"); self.say(device, "", "cable")
         def add(x, got):
             if not isinstance(x, bytes) or len(x) < 95: return
             face, out, proc, b = packet(x); q = parts(b)
@@ -359,7 +385,7 @@ class Live:
                     name, ips = answers(rest[8:])
                     for ip in ips if name else (): hosts[ip] = name
                 elif proto == 6 and out and rest[2:4] == b"\x01\xbb":
-                    name = server_name(rest[(rest[12] >> 4) * 4:]) if len(rest) > 20 else ""
+                    name = hello.name((src, far, rest[:4]), rest)
                     if name: hosts[far] = name
                 while len(hosts) > 4000: hosts.popitem(last=False)
             if not face.startswith(("en", "pdp_ip")) or far == "255.255.255.255": return      # traffic inside a tunnel would be counted twice
@@ -372,7 +398,7 @@ class Live:
         """True once it has watched the device through this Mac, False when the device is not using it as its exit node."""
         own = exit_addresses(device) if own is None else own
         if not own: return False
-        t, hosts, half, seen = tap(), collections.OrderedDict(), {}, [0]; began, awake = time.time(), []
+        t, hosts, half, seen, hello = tap(), collections.OrderedDict(), {}, [0], Hellos(); began, awake = time.time(), []
         guess = Guess(self.e.s.q("SELECT DISTINCT app, host FROM phone_flow WHERE host<>''"))
         def name(ip, host):
             if host:
@@ -396,9 +422,9 @@ class Live:
                 if len(d) > 12: h, ips = answers(d); [name(i, h) for i in ips]
                 return
             if a.is_multicast or a.is_link_local or a.is_unspecified or a.is_private: return
-            if proto == 6 and out and rest[2:4] == b"\x01\xbb": name(far, server_name(body))
+            if proto == 6 and out and rest[2:4] == b"\x01\xbb": name(far, hello.name((src, far, rest[:4]), rest))
             if not seen[0]:
-                self.say(device, "", "mac")
+                self.say(device, "", "mac"); self.blocked = False
                 awake.append(subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL))      # if this Mac fell asleep the device would lose its internet
             seen[0] = time.time(); host = hosts.get(far, "")
             g = got.setdefault((guess.app(host), far), [0, 0, ""]); g[0 if out else 1] += size; g[2] = host
@@ -406,7 +432,7 @@ class Live:
             if time.time() - (seen[0] or began) > (quiet if seen[0] else wait): raise Refused("quiet")
             return t.read()
         try: self.pump(device, read, add)
-        except Refused: pass
+        except Refused: self.blocked = False      # it works, the device is just not using it
         finally:
             t.close()
             for p in awake: p.terminate(); p.wait()
@@ -416,14 +442,16 @@ class Live:
         """Is the device's internet going through this Mac right now?"""
         own = exit_addresses(device) if own is None else own
         if not own: return False
-        t, end = tap(), time.time() + wait
+        t, end = None, time.time() + wait
         try:
+            t = tap()
             while time.time() < end:
-                try: q = parts(routed(t.read()))
+                try: q = parts(routed(t.read())); self.blocked = False
                 except Idle: continue
                 if q and q[0] in own and ipaddress.ip_address(q[1]).is_global: return True
-        except OSError: pass
-        finally: t.close()
+        except (OSError, ValueError, IndexError, struct.error): self.blocked = True
+        finally:
+            if t: t.close()
         return False
 
     def wifi(self, device, link):

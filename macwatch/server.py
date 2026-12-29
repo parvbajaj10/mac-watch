@@ -58,10 +58,14 @@ def todo(f):
         return [f"Do not run anything from {app} until it is gone.", f"Remove {f['value']}, or press Update in the Updates tab if a clean version is offered.", "It may have read your passwords and keys. Change the important ones from another device."]
     if f["kind"] == "patch":
         return ["Open the Updates tab and press Update next to it.", "Need the old version for something? Then mark it as expected."]
+    if f["kind"] == "expiry":
+        return ["Once and for good: open login.tailscale.com, Machines, press the three dots next to this device and choose Disable key expiry.", "Or sign in to Tailscale again on that device before the day comes. That helps for six months.", "Do you not use the page there? Then mark it as expected."]
     if f["kind"] == "backup":
         return ["Connect an external disk and choose it in System Settings, General, Time Machine.", "A disk about twice the size of what you want to keep is enough.", "Do you back up another way? Then mark it as expected and it stays quiet."]
     if f["kind"] == "upload":
         return [f"Did you just send, back up or sync something with {app}? Then mark it as expected.", f"Not you? Quit {app}, and look under Apps where the data went.", deny(app, "the app until you know", "If you cannot explain it, deny the app in Little Snitch until you know.")]
+    if f["kind"] == "tester":
+        return ["Is Claude or a script of yours testing a web page? Then this is normal. Mark it as expected and it stays quiet.", "Nobody is testing anything? Look at what runs in Claude and in your Terminal.", "If it opens the saved passwords or cookies of one of your browsers, that is still an urgent alert."]
     if f["kind"] == "seek":
         return [f"Is {app} a network or security tool, or a script you ran? Then mark it as expected.", f"Not you? Quit {app}, and look at where it is stored before deleting it. The place is under Details.", "macOS hides which names were tried, so they cannot be shown here."]
     if f["kind"] == "keys":
@@ -75,7 +79,7 @@ def todo(f):
     if f["kind"] == "remote" and app.split(" (")[0] in REMOTE_TOOLS:
         return ["Is this you, from another device? Then mark it as expected.", f"Not you? Quit {app} now. That ends the session.", f"Then change the password for {app} and for this Mac, or remove {app}."]
     if f["kind"] == "blind":
-        fix = {"Little Snitch's log": "In Little Snitch, open Settings, Security and check that Allow access via Terminal is on.", "Micro Snitch": "Open Micro Snitch again.", "The Santa link": "Open System Settings, General, Login Items & Extensions and check that Santa is allowed."}
+        fix = {"Little Snitch's log": "In Little Snitch, open Settings, Security and check that Allow access via Terminal is on.", "Micro Snitch": "Open Micro Snitch again.", "The Santa link": "Open System Settings, General, Login Items & Extensions and check that Santa is allowed. If Santa was updated lately, Mac Watcher may need an update too."}
         return ["Did you quit or change something just now? Start it again and this closes by itself.", fix.get(f["value"], "Quit Mac Watcher and start it again."), "Not you? Restart the Mac. Malware sometimes switches off what could see it."]
     if f["kind"] == "door":
         return ["Did you start a server, share something or install this on purpose? Then mark it as expected.", f"Not on purpose? Quit {app}. That closes the door.", "Turn on the firewall in System Settings, Network, so that new programs have to ask first."]
@@ -152,7 +156,9 @@ def health(e, now):
     if old: out.append(f"Malware list out of date: {', '.join(old)}")
     dead = [f["name"] for f in e.feeds.status if f["sure"] and f.get("stale") and not f.get("sleeps") and f["name"] not in old]      # it still downloads, but nobody adds to it any more
     if getattr(e, "breaches", None) and now - e.began > 7200 and now - e.breaches.at > 7 * 86400: out.append("The list of data breaches has not been updated for a week, so new ones go unseen")
+    if getattr(e, "live", None) and e.live.blocked: out.append("Tailscale's record of your iPhone's and iPad's traffic cannot be read, so they are only seen by cable or on this Wi-Fi. An update of Tailscale or of Mac Watcher may help")
     if getattr(e, "seek", None) and e.seek.deaf(): out.append("macOS has noted no site lookups for hours, so a program that tries many made-up sites goes unseen")
+    if getattr(e, "agents", None) and e.agents.deaf(): out.append("Claude Code is in use, but its record can no longer be read, so what it does goes unseen. An update of Mac Watcher may help")
     if dead: out.append(f"Malware list no longer updated by its maker: {', '.join(dead)}")
     return out
 
@@ -251,6 +257,24 @@ def search(s, q):
     return sorted(mac + more + away, key=lambda r: -r["last"])[:80]
 
 
+def alerted(e):
+    """Apps with an open alert, for the globe and the tree: which app, how many alerts, and the sites they are about. An alert without a site marks only the app."""
+    s, out = e.s, {}
+    def add(app, why, n=1):
+        x = out.setdefault(app, dict(app=app, n=0, why=why, sites=[])); x["n"] += n; return x["sites"]
+    def site(to, remote, host=""):
+        r = (s.q("SELECT ip, host, lat, lon, city, cc, org, near FROM remotes WHERE remote=?", remote) or [None])[0]
+        if r and len(to) < 12 and not any(x["ip"] == r["ip"] and x["host"] == (host or r["host"] or "") for x in to): to.append(dict(ip=r["ip"] or "", host=(host or r["host"] or "").lower(), city=(r["city"] or "").split(" (")[0], cc=r["cc"] or "", org=r["org"] or "", lat=None if r["near"] else r["lat"], lon=r["lon"]))
+    for f in s.q("SELECT f.app, f.why, f.remote, f.kind, f.value FROM findings f JOIN apps a ON a.app=f.app WHERE f.status='open' ORDER BY f.level='danger' DESC, f.last DESC LIMIT 60"):
+        to = add(f["app"], f["why"])
+        if f["remote"]: site(to, f["remote"], f["value"] if f["kind"] == "malware" and "." in f["value"] and not re.fullmatch(r"[\d.:a-f]+", f["value"]) else "")
+    g = getattr(e, "agents", None); new = g.fresh() if g else []
+    if new:
+        to = add("claude", new[0]["what"], len(new))
+        for n in g.reached(new): site(to, n["remote"], n["host"])
+    return sorted(out.values(), key=lambda x: -x["n"])
+
+
 def state(e):
     s, day, now = e.s, midnight(), int(time.time())
     tot = s.q("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i, COALESCE(SUM(conns),0) c, COALESCE(SUM(denied),0) d, COUNT(DISTINCT remote) r FROM flows WHERE minute>=?", day)[0]
@@ -265,7 +289,7 @@ def state(e):
                 open=s.q("SELECT COUNT(*) n, COALESCE(SUM(level='danger'),0) bad FROM findings WHERE status='open'")[0],
                 log=log(s),
                 using=s.q("SELECT kind, app, detail FROM uses WHERE end IS NULL AND kind<>'location' ORDER BY kind='remote' DESC, start DESC LIMIT 4"),
-                alerts=getattr(e, "alerts", None), health=health(e, now), devices=e.devices.view(),
+                amber=alerted(e), flags=len(e.agents.fresh()) if getattr(e, "agents", None) else 0, alerts=getattr(e, "alerts", None), health=health(e, now), devices=e.devices.view(),
                 live=now - e.last.get("sample", 0) < 15, snitch=now - e.snitch_at < 60)
 
 
@@ -281,7 +305,12 @@ def api(e, path, qs):
             if f["status"] == "open":
                 f["signer"] = signer(f["path"])[1] if f["path"] and f["kind"] not in ("new-app", "startup") else ""
                 f["todo"] = next((p[4] for p in getattr(getattr(e, "lookups", None), "trouble", ()) if p[0] == f["value"]), ["This closes by itself when it works again."]) if f["kind"] == "sitelog" else todo(f); f["expected"] = expected(f["kind"], f["value"])
+        who = e.agents.blamed([f["id"] for f in out if f["status"] == "open"]) if getattr(e, "agents", None) else {}
+        for f in out: f["agent"] = who.get(f["id"])
         return out
+    if path == "/api/flags":
+        if not getattr(e, "agents", None): return None
+        d = (qs.get("days") or ["7"])[0]; return e.agents.short() if qs.get("new") else e.agents.view(min(int(d), 90) if d.isdigit() else 7)
     if path == "/api/apps":
         week = int(time.time()) - 7 * 86400
         apps = s.q("""SELECT f.app, a.path, a.first, SUM(f.bout) o, SUM(f.bin) i, SUM(f.conns) c, SUM(f.denied) d, MAX(f.minute) last
@@ -518,6 +547,7 @@ def serve(e, hub, port, key=None, who=caller):
                 return self.send(200, phone.save(e, d, raw)) if d in names(e) else self.send(400, {"error": "bad request"})
             try:
                 b = json.loads(raw)
+                if not isinstance(b, dict): raise ValueError("not a form")
                 if notify:
                     e.alerts, e.alerts_at = bool(b.get("allowed")), time.time()
                     if not e.alerts: return self.send(200, [])
@@ -538,6 +568,7 @@ def serve(e, hub, port, key=None, who=caller):
                     got = tree.act(e, str(b["what"]), str(b.get("app", ""))) if self.headers.get("Host") in allowed else None
                     return self.send(200, got) if got else self.send(400, {"error": "bad request"})
                 if self.path == "/api/exit": return self.send(200, offer_exit(b.get("on") is True))
+                if self.path == "/api/flag" and getattr(e, "agents", None): done = e.agents.answer(b.get("id"), b.get("ok") is not False, b.get("seen") is True); return self.send(200 if done else 400, {"ok": done})
                 if self.path == "/api/finding" and b["status"] in ("open", "normal", "done"):
                     e.answer(int(b["id"]), b["status"])
                 elif self.path == "/api/home" and "lat" in b and -90 <= float(b["lat"]) <= 90 and -180 <= float(b["lon"]) <= 180:
@@ -547,7 +578,7 @@ def serve(e, hub, port, key=None, who=caller):
                     try: os.utime(os.path.join(ROOT, "data", "location.json"))      # makes the reader take it again
                     except OSError: pass
                 else: return self.send(400, {"error": "bad request"})
-            except (ValueError, KeyError, TypeError): return self.send(400, {"error": "bad request"})
+            except (ValueError, KeyError, TypeError, OverflowError): return self.send(400, {"error": "bad request"})
             self.send(200, {"ok": True})
 
     class Server(ThreadingHTTPServer):

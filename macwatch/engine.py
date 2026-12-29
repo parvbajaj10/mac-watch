@@ -1,5 +1,5 @@
 """Takes samples from the sources, places them on the map, stores them and runs the watches."""
-import ipaddress, os, re, threading, time
+import ipaddress, os, re, sys, threading, time
 from collections import OrderedDict
 from . import geo as G
 from .check import Check
@@ -25,6 +25,9 @@ BREWED = re.compile(r"(?:^|[./])(?:opt/homebrew|usr/local)/(?:Cellar|Caskroom)/"
 SIGNS = {"new-app": ("new", "went online for the first time"), "tool": ("new", "went online for the first time"), "program": ("new", "was downloaded and ran"), "startup": ("stays", "starts by itself"),
          "permission": ("reaches", "was given a permission: {}"), "keys": ("reads", "can read what you type"), "door": ("opens", "lets other devices connect"), "beat": ("reports", "contacts {} on a timer"),
          "upload": ("sends", "sent far more than usual"), "seek": ("seeks", "looked for many sites that do not exist"), "secrets": ("reads", "opened saved passwords or cookies"), "suspect": ("suspect", "contacted an address on a list of possible attackers"), "maker": ("maker", "has another developer than before")}
+# Browsers for testing web pages. They carry no developer's signature, so they are calm only in Playwright's own folder and when one of these started them.
+TESTERS = os.path.expanduser("~/Library/Caches/ms-playwright/")
+STARTERS = {"claude", "Claude", "Terminal", "iTerm2", "Warp", "Ghostty", "kitty", "Alacritty", "WezTerm"}
 REMOTE_TOOLS = {"Jump Desktop Connect", "AnyDesk", "TeamViewer", "TeamViewer Host", "RustDesk", "Splashtop Streamer", "ChromeRemoteDesktopHost"}
 
 
@@ -57,7 +60,7 @@ class Engine:
         self.procs, self.known, self.where = Procs(), Known(store), {}
         self.lock = threading.RLock()
         self.cache = OrderedDict()
-        self.snitch_at, self.began = 0, time.time()
+        self.snitch_at, self.began, self.unsure = 0, time.time(), []
         self.check, self.held = Check(self), []
         self.last = {}
         if not self.s.get("started"):
@@ -140,7 +143,7 @@ class Engine:
     def nettop_sample(self, rows):
         # Little Snitch counts the same bytes, so when it is live nettop only adds timing.
         # Until it is clear that Little Snitch went silent the rows wait here, so the first minute of silence is not lost.
-        self.check.beat("nettop")
+        self.check.beat("nettop"); self.agent("witness", rows)
         for r in rows:
             name, r["path"] = self.procs.app(r["pid"], r["short"]); r["app"] = self.known.name(r["path"], name); signer(r["path"])      # checked here, because it can take seconds and nothing may wait for it later
             self.trail(app_name(self.procs.paths.get(r["pid"], "") or r["path"]).lstrip("-"), self.procs.chain(r["pid"]))
@@ -152,6 +155,12 @@ class Engine:
         else:
             self.release(); self.sample(rows)
 
+    def agent(self, what, *a):
+        """Tells the agent recorder. It must never get in the way of recording."""
+        try:
+            if getattr(self, "agents", None): getattr(self.agents, what)(*a)
+        except Exception as x: print("agents:", type(x).__name__, x, file=sys.stderr, flush=True)
+
     def trail(self, leaf, via):
         """Remembers who starts what, so the tree can show every step. Noted again after five minutes at most."""
         now, key = int(self.now()), (leaf, " > ".join(via))
@@ -160,16 +169,44 @@ class Engine:
         self.trails[key] = now
         with self.lock: self.s.x("INSERT INTO chains VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET last=excluded.last", *key, now, now)
 
-    def read(self, r):
+    def starter(self, pid):
+        """Claude or the terminal that a program goes back to, or "". Names are checked, so a look-alike does not count."""
+        if pid not in self.procs.parents: self.procs.refresh()
+        for _ in range(12):
+            if pid <= 1: break
+            path = self.procs.paths.get(pid, "")
+            if path.startswith("/") and self.known.name(path) in STARTERS: return self.known.name(path)
+            pid = self.procs.parents.get(pid, 0)
+        return ""
+
+    def tester(self, ts, path, by):
+        self.agent("blame", "tester", ts, 0); self.finding(ts, "tester", "look", "Playwright's test browser", "", "", f"Playwright's test browser ran, started by {by}. It is made for testing web pages and carries no developer's signature", detail=path)
+
+    def settle(self):
+        """A test browser is often gone before its starter could be read. Little Snitch may still name it. If nobody can within 45 seconds, it is urgent after all."""
+        for r in list(self.unsure):
+            seen = self.s.q("SELECT app FROM tools WHERE last>=? AND substr(path,1,?)=? ORDER BY last DESC", r["ts"] - 60, len(TESTERS), TESTERS); by = next((x["app"] for x in seen if x["app"] in STARTERS), "")
+            if by or self.now() - r["ts"] > 45:
+                self.unsure.remove(r)
+                if by: self.tester(r["ts"], r["path"], by)
+                else: self.read(r, sure=True)
+
+    def read(self, r, sure=False):
         """From Santa: a program opened the file where a browser keeps passwords or cookies. The browser itself and macOS's own services never get here."""
         from .access import runner
         path, owner, kind = r["path"], r["owner"], r["kind"]; sort, who = signer(path); name = self.known.name(path); tool = bool(runner(path)) or bool(runner(path.lower())) or path.startswith(("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/"))      # cp, cat or python can be anybody's
         if sort == "apple" and not tool: return
         if tool: name = os.path.basename(path)      # Python inside Xcode is still Python
         above = self.procs.chain(r["ppid"]) if r.get("ppid", 0) > 1 else []; near = app_name(self.procs.paths.get(r.get("ppid", 0), "")).lstrip("-"); by = " > ".join(above + [near] if near and near not in above[-1:] else above); note = path + (f"\nStarted by {by}" if by else "")
+        if kind == "keychain" and path.startswith(TESTERS) and not sure:      # its own entry. Passwords and cookies of a real browser stay urgent, whoever asks
+            start = self.starter(r.get("ppid", 0))
+            if start: self.tester(r["ts"], path, start)
+            else: self.unsure.append(r)
+            return
         with self.lock: self.s.x("INSERT INTO reads VALUES(?,?,?,1,?,?) ON CONFLICT DO UPDATE SET n=n+1, last=MAX(last,excluded.last)", path, owner, kind, r["ts"], r["ts"])
         if kind == "keychain" and (sort in ("store", "developer", "apple")): return      # every signed app opens the Keychain for its own entries, and macOS guards the rest
         what = "your Keychain, where passwords are kept" if kind == "keychain" else f"the {'saved passwords' if kind == 'passwords' else 'cookies'} of {'the browser ' if owner == 'Arc' else ''}{owner}"
+        self.agent("blame", "secrets", r["ts"], r.get("ppid", 0))
         if tool or sort in ("none", "unknown"): self.finding(r["ts"], "secrets", "danger", name, f"{owner} {kind}", "", f"{name}{', which runs scripts and commands,' if tool else ', a program without a known developer,' if sort == 'none' else ''} opened {what}" + (". Cookies can be enough to use your accounts without a password" if kind == "cookies" else ""), detail=note)
         else: self.finding(r["ts"], "secrets", "look", name, f"{owner} {kind}", "", f"{name} opened {what} for the first time. {who}", detail=note)
 
@@ -215,6 +252,7 @@ class Engine:
         path, name = g["tool"], app_name(g["tool"])
         new = not self.s.q("SELECT 1 FROM tools WHERE path=? LIMIT 1", path)
         self.s.x("INSERT INTO tools VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET last=MAX(last,excluded.last), first=MIN(first,excluded.first)", g["app"], name, path, rem["remote"], ts, ts)
+        if new and path.startswith(TESTERS) and g["app"] in STARTERS: return self.tester(ts, path, g["app"])
         if new and ts >= self.s.get("learn_until", 0) and signer(path)[0] == "none":
             self.finding(ts, "tool", "look", name, path, rem["remote"], f"{name}, a program without a known developer, went online for the first time. {g['app']} started it")
 
@@ -269,7 +307,7 @@ class Engine:
                 self.alert("device", "look", n, k, f"{n} switched on, but macOS did not say which app used your {k}")
 
     def sample(self, rows, ts=None, live=True):
-        ts = int(ts or self.now())
+        ts = int(ts or self.now()); self.agent("net", rows, ts)
         groups = {}
         for r in rows:
             k = (r["app"], r["ip"] or r["host"], r["port"], r["proto"], r.get("host", ""), r.get("tool", ""))
