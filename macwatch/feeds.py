@@ -1,13 +1,14 @@
 """Malware lists. sure=True: every entry is verified by its maker, shown red and safe to block.
 sure=False: "possible" entries, only ever raised for review. Matching happens on this Mac,
 so no address you visit is ever sent to a lookup service."""
-import ipaddress, json, os, re, time, urllib.request
+import ipaddress, json, os, re, subprocess, time, urllib.request
+from datetime import datetime, timezone
 from bisect import bisect_right
-from .geo import DATA
+from .geo import DATA, ROOT
 
 DIR = os.path.join(DATA, "feeds")
 FEEDS = [
-    dict(id="feodo", name="Feodo Tracker", what="Live botnet control server", kind="ip", every=3600,
+    dict(id="feodo", name="Feodo Tracker", what="Live botnet control server", kind="ip", every=86400, sleeps=True,
          url="https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt", min=0),
     dict(id="drop4", name="Spamhaus DROP", what="Network run by criminals", kind="ip", every=86400,
          url="https://www.spamhaus.org/drop/drop_v4.json", min=500),
@@ -15,6 +16,8 @@ FEEDS = [
          url="https://www.spamhaus.org/drop/drop_v6.json", min=20),
     dict(id="urlhaus", name="URLhaus", what="Site serving malware right now", kind="host", every=43200,
          url="https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts-online.txt", min=50),
+    dict(id="foxsite", name="ThreatFox", what="Site used by malware", kind="host", every=43200, url="https://threatfox.abuse.ch/", min=1, fox=True),
+    dict(id="foxip", name="ThreatFox addresses", what="Possible attacker control server", kind="ip", every=43200, sure=False, url="https://threatfox.abuse.ch/", min=1, fox=True),
     dict(id="c2intel", name="C2IntelFeeds", what="Possible attacker control server", kind="ip", every=43200, sure=False,
          url="https://raw.githubusercontent.com/drb-ra/C2IntelFeeds/master/feeds/IPC2s-30day.csv", min=20),
 ]
@@ -44,7 +47,57 @@ def parse_hosts(text):
     return out
 
 
+# ---- ThreatFox: free, but it wants a key of your own ----
+FOX_KEEP = 60 * 86400
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a): return None      # the key goes to ThreatFox and nowhere else
+
+
+def fox_key(path=os.path.join(ROOT, ".env")):
+    """From .env, or else from the Keychain. Without one ThreatFox is simply not used."""
+    try:
+        with open(path) as f: key = next((l.split("=", 1)[1].strip() for l in f if l.startswith("THREATFOX_KEY=")), None)
+    except OSError: return ""
+    if key == "":
+        try: key = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "mac-watch-threatfox", "-w"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired): pass
+    return key if re.fullmatch(r"[\x21-\x7e]{20,200}", key or "") else ""
+
+
+def fox_fetch(key, days):
+    r = urllib.request.Request("https://threatfox-api.abuse.ch/api/v1/", data=json.dumps(dict(query="get_iocs", days=days)).encode(), headers={"Auth-Key": key, "User-Agent": "blocklist-client/1.0", "Content-Type": "application/json"})
+    with urllib.request.build_opener(NoRedirect).open(r, timeout=90) as f: d = json.loads(f.read(60_000_000))
+    if d.get("query_status") != "ok": raise ValueError(f"ThreatFox answered {str(d.get('query_status'))[:40]}")
+    return d["data"]
+
+
+def fox_lists(rows, old, now):
+    """{list: text} from what was reported lately, added to what is already here. Only entries their reporter is fully sure of, and no hacked
+    sites of innocent owners: a lower mark is often a big host that thousands of harmless sites share."""
+    out = {}
+    for name, kind in (("foxsite", "domain"), ("foxip", "ip:port")):
+        seen = {}
+        for l in (old.get(name) or "").splitlines():
+            m = re.fullmatch(r"(?:0\.0\.0\.0 )?([\w.:-]+) # (\d{10})", l)
+            if m and now - int(m[2]) < FOX_KEEP: seen[m[1]] = int(m[2])
+        for r in rows:
+            if r.get("ioc_type") != kind or r.get("confidence_level") != 100 or r.get("is_compromised"): continue
+            x = str(r["ioc"]).lower().strip(); x = x.rsplit(":", 1)[0] if kind == "ip:port" else x.rstrip(".")
+            if re.fullmatch(r"[a-z0-9_.-]+\.[a-z0-9-]{2,}" if kind == "domain" else r"\d+(?:\.\d+){3}", x): seen[x] = int(now)
+        out[name] = f"# Updated: {datetime.fromtimestamp(now, timezone.utc):%Y-%m-%dT%H:%M:%SZ}\n" + "".join(f"{'0.0.0.0 ' if kind == 'domain' else ''}{x} # {t}\n" for x, t in sorted(seen.items()))
+    return out
+
+
 READ = {"ip": parse, "host": parse_hosts}
+
+
+def dated(text):
+    """When its maker last updated the list, from the list itself. None when it does not say."""
+    m = re.search(r"^[#;! ]*(?:Last )?updated:\s*(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)", text[:4000], re.I | re.M)
+    if m: return int(datetime.strptime(m[1] + m[2], "%Y-%m-%d%H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
+    m = re.search(r'"timestamp":\s*(\d{10})\b', text[-400:]); return int(m[1]) if m else None
 
 
 class Feeds:
@@ -53,15 +106,26 @@ class Feeds:
         os.makedirs(DIR, exist_ok=True)
 
     def refresh(self, fetch=True):
-        nets, hosts, status = [], {}, []
+        nets, hosts, status, key, fox = [], {}, [], fox_key(), None
         for f in FEEDS:
+            if f.get("fox") and not key: continue
             path = os.path.join(DIR, f["id"])
             age = time.time() - os.path.getmtime(path) if os.path.exists(path) else None
             err = None
             if fetch and (age is None or age > f["every"]):
                 try:
-                    req = urllib.request.Request(f["url"], headers={"User-Agent": "blocklist-client/1.0"})
-                    text = urllib.request.urlopen(req, timeout=30).read(8_000_000).decode("utf-8", "replace")
+                    if f.get("fox"):
+                        if fox is None:
+                            old = {}
+                            for n in ("foxsite", "foxip"):
+                                try:
+                                    with open(os.path.join(DIR, n)) as fh: old[n] = fh.read()
+                                except OSError: pass
+                            fox = fox_lists(fox_fetch(key, 7 if age is None or age > 86400 else 2), old, time.time())
+                        text = fox[f["id"]]
+                    else:
+                        req = urllib.request.Request(f["url"], headers={"User-Agent": "blocklist-client/1.0"})
+                        text = urllib.request.urlopen(req, timeout=30).read(8_000_000).decode("utf-8", "replace")
                     if len(READ[f["kind"]](text)) < f["min"]:
                         raise ValueError("list looks incomplete, kept the previous one")
                     with open(path + ".new", "w") as out:
@@ -69,13 +133,13 @@ class Feeds:
                     os.replace(path + ".new", path); age = 0
                 except Exception as e:
                     err = str(e)[:120]
-            mine = []
+            mine, own = [], None
             if os.path.exists(path):
                 with open(path) as fh:
-                    mine = READ[f["kind"]](fh.read())
+                    text = fh.read(); mine, own = READ[f["kind"]](text), dated(text)
             if f["kind"] == "host": hosts.update((h, f) for h in mine)
             else: nets += [(n, f) for n in mine]
-            status.append(dict(id=f["id"], name=f["name"], what=f["what"], entries=len(mine), url=f["url"], sure=f.get("sure", True),
+            status.append(dict(id=f["id"], name=f["name"], what=f["what"], entries=len(mine), url=f["url"], sure=f.get("sure", True), own=own, sleeps=f.get("sleeps", False), stale=bool(own and time.time() - own > 14 * 86400),
                                updated=int(time.time() - age) if age is not None else None, error=err))
         t = {4: [], 6: []}
         for n, f in nets:

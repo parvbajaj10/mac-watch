@@ -1,0 +1,56 @@
+// The tree that takes the globe's place: one light on the left, thin lines to the right, the same colours as on the globe.
+const NS = "http://www.w3.org/2000/svg", make = (t, c) => { const e = document.createElement(t); if (c) e.className = c; return e; };
+const line = c => { const p = document.createElementNS(NS, "path"); p.setAttribute("class", c); p.setAttribute("pathLength", "100"); return p; };
+
+export class Tree {
+  // on.open(node) for a click, on.tip(node, x, y) while pointing at one, on.tip(null) after
+  constructor(box, on) { this.box = box; this.on = on; this.svg = document.createElementNS(NS, "svg"); this.svg.setAttribute("aria-hidden", "true"); box.append(this.svg); this.N = new Map(); this.rank = new Map(); this.still = matchMedia("(prefers-reduced-motion: reduce)").matches; }
+
+  // How many rows fit, so the data can be cut to size before it is drawn.
+  static rows(area) { return Math.max(4, Math.floor(area.h / 27)); }
+
+  // Whoever was there keeps its place, so nothing jumps while you read. Newcomers join below.
+  keep(kids) { const r = this.rank; return [...kids].sort((a, b) => (r.get(a.id) ?? 1e6) - (r.get(b.id) ?? 1e6)); }
+
+  draw(root, area, fresh) {
+    if (fresh || this.root !== root.id) { fresh = true; this.N.forEach(n => { n.el.remove(); n.link && n.link.remove(); n.beam && n.beam.remove(); }); this.N.clear(); this.rank.clear(); this.root = root.id; }
+    const deep = n => n.kids && n.kids.length ? 1 + Math.max(...n.kids.map(deep)) : 0, D = deep(root), X = (D > 1 ? [0, .25, .53] : [0, .36]).map(k => area.x + k * area.w), leaves = [], seen = new Set();
+    const walk = (n, d, up) => { n.d = d; n.up = up; if (!n.kids || !n.kids.length) { n.leaf = true; n.d = d === 0 ? 0 : D; leaves.push(n); } else n.kids.forEach(k => walk(k, d + 1, n)); }; walk(root, 0, null);
+    let gap = 0; leaves.forEach((n, i) => { if (i && n.up !== leaves[i - 1].up) gap += 10; n.row = i; n.gap = gap; });
+    const step = Math.min(34, (area.h - gap) / leaves.length), top = area.y + (area.h - gap - step * leaves.length) / 2; leaves.forEach(n => n.y = top + n.gap + (n.row + .5) * step);
+    const high = n => n.leaf ? n.y : n.y = n.kids.map(high).reduce((a, b) => a + b, 0) / n.kids.length; high(root);
+    const most = Math.max(1, ...leaves.map(n => n.n || 0)); let order = 0;
+    const place = n => {
+      let q = this.N.get(n.id); seen.add(n.id);
+      if (!q) {
+        const el = make("button"), i = make("i"), t = make("span", "t"); el.append(i, t); q = { el, t }; if (n.leaf) { q.m = make("span", "m"); q.s = make("span", "s"); el.append(q.m, q.s); } else { q.s = make("small"); t.append(make("b"), q.s); }
+        el.onclick = () => this.on.open(q.n); const point = e => { this.path(q.n); this.on.tip(q.n, e.clientX ?? 0, e.clientY ?? 0); }, off = () => { this.path(null); this.on.tip(null); };
+        el.onpointerenter = el.onpointermove = e => e.pointerType !== "touch" && point(e); el.onpointerleave = off; el.onfocus = () => { if (!el.matches(":focus-visible")) return; const r = el.getBoundingClientRect(); point({ clientX: r.left + 20, clientY: r.bottom }); }; el.onblur = off;
+        if (n.up) { q.link = line("l"); q.beam = line("p"); this.svg.append(q.link, q.beam); } this.box.append(el); this.N.set(n.id, q); q.fresh = true; if (!this.rank.has(n.id)) this.rank.set(n.id, this.rank.size);
+      }
+      q.n = n; n.q = q; const c = `node ${n.up ? n.leaf ? "leaf" : "mid" : "root"} ${n.tone || ""}`, x = X[n.d] ?? X[X.length - 1]; if (q.el.className !== c) q.el.className = c;
+      const text = (e, v) => { if (e.textContent !== v) e.textContent = v; }; if (n.leaf && n.up) { text(q.t, n.name); text(q.m, n.meta || ""); text(q.s, n.size || ""); q.el.style.width = area.x + area.w - x + "px"; } else { text(q.t.firstChild, n.name); text(q.s, n.size || ""); q.el.style.maxWidth = (X[n.d + 1] ?? area.x + area.w) - x - 46 + "px"; }
+      q.el.style.left = x + "px"; q.el.style.top = n.y + "px"; q.x = x; q.y = n.y; q.at = order++; (n.kids || []).forEach(place);
+    }; place(root);
+    this.N.forEach((q, id) => { if (!seen.has(id)) { q.el.remove(); q.link && q.link.remove(); q.beam && q.beam.remove(); this.N.delete(id); } });
+    for (const q of this.N.values()) if (q.m) { q.m.style.visibility = ""; }
+    const cut = [...this.N.values()].filter(q => q.m && q.m.scrollWidth > q.m.clientWidth + 1); cut.forEach(q => q.m.style.visibility = "hidden");      // half a word says nothing, and the note shows it in full
+    const widths = new Map([...this.N.values()].map(q => [q, q.n.leaf ? 0 : q.el.offsetWidth]));      // read once, after everything is in place
+    this.N.forEach(q => {
+      if (!q.link) return; const u = q.n.up.q, a = u.x + widths.get(u) + 12, b = q.x - 9, m = a + (b - a) * .5, d = `M${a.toFixed(1)} ${u.y.toFixed(1)}C${m.toFixed(1)} ${u.y.toFixed(1)} ${m.toFixed(1)} ${q.y.toFixed(1)} ${b.toFixed(1)} ${q.y.toFixed(1)}`;
+      if (q.d !== d) { q.d = d; q.link.setAttribute("d", d); q.beam.setAttribute("d", d); } const c = `l ${q.n.tone || ""}`; if (q.link.getAttribute("class") !== c) q.link.setAttribute("class", c); q.link.style.strokeWidth = (.8 + 2.6 * Math.sqrt((q.n.n || 0) / most)).toFixed(2);
+    });
+    if (!this.still) this.N.forEach(q => { if (!q.fresh) return; const wait = fresh ? q.n.d * 170 + q.at * 9 : 0; q.el.animate([{ opacity: 0, translate: "-10px 0" }, { opacity: 1, translate: "0 0" }], { duration: 420, delay: wait, easing: "cubic-bezier(.2,.7,.2,1)", fill: "backwards" });
+      if (q.link) q.link.animate([{ strokeDasharray: "0 100" }, { strokeDasharray: "100 100" }], { duration: 620, delay: Math.max(0, wait - 170), easing: "cubic-bezier(.3,.6,.2,1)", fill: "backwards" }); });
+    this.N.forEach(q => q.fresh = false);
+  }
+
+  // Everything between the first light and this one stays bright, the rest steps back.
+  path(n) { this.box.classList.toggle("on", !!n); this.box.querySelectorAll(".hi").forEach(e => e.classList.remove("hi")); const lit = k => { k.q.el.classList.add("hi"); k.q.link && k.q.link.classList.add("hi"); }; if (!n) return; for (let k = n; k; k = k.up) lit(k); const down = k => (k.kids || []).forEach(c => { lit(c); down(c); }); down(n); }
+
+  // A spark along the branches for traffic that happens right now: out to the site when sending, back when receiving.
+  spark(id, out = true, bad = false) {
+    if (this.still || !this.N.has(id)) return; const way = []; for (let k = this.N.get(id).n; k && k.up; k = k.up) way.unshift(k); if (!out) way.reverse();
+    way.forEach((k, i) => { const b = k.q.beam; if (b.busy > performance.now()) return; b.busy = performance.now() + 500; b.classList.toggle("bad", bad); b.animate([{ opacity: 0, strokeDashoffset: out ? 8 : -100 }, { opacity: 1, offset: .15 }, { opacity: 1, offset: .85 }, { opacity: 0, strokeDashoffset: out ? -100 : 8 }], { duration: 760, delay: i * 520, easing: "linear" }); });
+  }
+}

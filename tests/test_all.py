@@ -1,11 +1,13 @@
 import struct, socket, time, types
-import csv, datetime, gzip, ipaddress, itertools, json, os, random, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import csv, datetime, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V
+from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V
 from macwatch.apps import Known, about, app_name, real_path, signer, team
 from macwatch.engine import Engine, LEARN, regular
 from macwatch.feeds import Feeds, parse, parse_hosts
-from macwatch.store import Store
+from macwatch import feeds as FD
+from macwatch.store import Store, damaged
+import macwatch.engine as EN
 
 GEO = G.Geo()
 ME = dict(lat=51.51, lon=-0.13, label="Test", approx=False)
@@ -770,10 +772,10 @@ class Final(unittest.TestCase):
     def test_one_broken_check_is_noticed(self):
         from unittest import mock
         e, c = engine(1_800_000_000); clock = [0.0]; e.check = C.Check(e, lambda: clock[0]); a = A.Access(e); ran = []; ok = lambda n: mock.Mock(side_effect=lambda: ran.append(n), __qualname__=n)
-        e.wifi = mock.Mock(check=mock.Mock(side_effect=ValueError("x"), __qualname__="wifi")); e.away = mock.Mock(tick=ok("away")); e.guard = mock.Mock(check_router=ok("router"), check=ok("guard"), check_powers=ok("powers"), makers=ok("makers")); e.extra = mock.Mock(check_keys=ok("keys"), check_uploads=ok("uploads")); a.check_sessions = ok("sessions"); a.check_startup = ok("startup"); a.check_permissions = ok("permissions")
+        e.wifi = mock.Mock(check=mock.Mock(side_effect=ValueError("x"), __qualname__="wifi")); e.away = mock.Mock(tick=ok("away")); e.guard = mock.Mock(check_router=ok("router"), check=ok("guard"), check_powers=ok("powers"), makers=ok("makers")); e.extra = mock.Mock(check_keys=ok("keys"), check_ways=ok("ways"), check_uploads=ok("uploads")); a.check_sessions = ok("sessions"); a.check_startup = ok("startup"); a.check_permissions = ok("permissions")
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()): self.assertFalse(a.round(0))
-        self.assertEqual(len(ran), 10); self.assertNotIn("access", e.check.heard)                       # all the others still ran
+        self.assertEqual(len(ran), 11); self.assertNotIn("access", e.check.heard)                       # all the others still ran
         for f in ("nettop", "snitch"): e.check.beat(f)
         look = lambda: (e.check.beat("nettop"), e.check.look({}))
         clock[0] = 950; look(); look(); self.assertEqual([x["value"] for x in e.s.q("SELECT value FROM findings WHERE kind='blind' AND status='open'")], [C.NAMES["access"]])
@@ -942,6 +944,9 @@ class Handy(unittest.TestCase):
 
 
 class Updating(unittest.TestCase):
+    def test_versions_before_the_release(self):
+        for a, b, want in (("1.2.0-rc.1", "1.2.0", 1), ("1.2.0", "1.2.0-rc.1", 0), ("2.0b3", "2.0", 1), ("2.0a1", "2.0b1", 1), ("1.0.dev3", "1.0a1", 1), ("3.5a", "3.5", 0), ("3.5", "3.5a", 0), ("0.15.1b", "0.15.1", 0), ("2.3.4-stable-209c26b", "2.3.4", 0), ("1.2.0-rc.1", "1.2.0-rc.2", 1), ("v1.9", "v1.10", 1), ("1.2", "1.2.0", 0), ("", "1", 0), ("4.0-beta", "4.0", 1), ("1.2.0rc1", "1.1.9", 0), ("2.0b3", "2.0.1", 1)): self.assertEqual(U.older(a, b), bool(want), (a, b))
+
     def make(self, **state):
         e, clock = engine(1_800_000_000); u = U.Updates(e); u.state = state; return e, clock, u
 
@@ -1323,6 +1328,197 @@ class SiteLog(unittest.TestCase):
         self.assertEqual(got, ["/a"])
 
 
+class Leaks(unittest.TestCase):
+    """Breaches at sites you use, compared here."""
+    T = 1_800_000_000
+    def one(self, name, site, ago=5, lost=("Email addresses", "Passwords"), **k):
+        d = lambda x: datetime.datetime.fromtimestamp(self.T - x * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT00:00:00Z"); return dict(dict(Name=name, Title=name, Domain=site, AddedDate=d(ago), BreachDate=d(ago + 40)[:10], PwnCount=1234567, DataClasses=list(lost), IsVerified=True), **k)
+    def make(self, *rows, more=300):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup); e, c = engine(self.T); self.rows = list(rows) + [self.one(f"X{i}", f"x{i}.test", 900) for i in range(more)]; self.asked = 0
+        def get():
+            self.asked += 1
+            if isinstance(self.rows, Exception): raise self.rows
+            return self.rows
+        e.breaches = BR.Breaches(e, get, t.name + "/b.json"); e.sample([dict(row("Safari", "1.1.1.1"), host="www.shop.example.com")]); e.s.x("INSERT INTO phone_dns VALUES('phone',1,'api.chat.org',1,1,?)", self.T); return e, c, e.breaches
+    def cards(self, e): return [(f["app"], f["level"], f["value"]) for f in e.s.q("SELECT * FROM findings WHERE kind='breach' ORDER BY value")]
+    def test_only_sites_you_use(self):
+        e, c, B = self.make(self.one("Shop", "example.com"), self.one("Chat", "chat.org", lost=["Names"]), self.one("Other", "other.com"), self.one("Old", "example.com", 400), self.one("Spam", "example.com", IsSpamList=True), self.one("Fake", "example.com", IsFabricated=True), self.one("NoSite", "")); B.tick()
+        self.assertEqual(self.cards(e), [("Chat", "look", "Chat"), ("Shop", "danger", "Shop")]); w = {f["value"]: f for f in e.s.q("SELECT * FROM findings WHERE kind='breach'")}; self.assertIn("Passwords leaked", w["Shop"]["why"]); self.assertIn("No passwords leaked", w["Chat"]["why"]); self.assertIn("Contacted by your phone", w["Chat"]["detail"]); self.assertIn("Accounts: 1,234,567", w["Shop"]["detail"]); self.assertEqual(e.notices()[0]["title"], "A site you use leaked passwords")
+        self.assertIn("Change its password", V.todo(w["Shop"])[0]); self.assertIn("not affected", V.todo(w["Chat"])[0])
+    def test_said_once_even_after_you_dealt_with_it(self):
+        e, c, B = self.make(self.one("Shop", "example.com")); B.tick(); e.answer(e.s.q("SELECT id FROM findings WHERE kind='breach'")[0]["id"], "done")
+        for _ in range(30): c[0] += 3601; B.tick()
+        self.assertEqual(e.s.q("SELECT status FROM findings WHERE kind='breach'"), [dict(status="done")]); self.assertEqual(self.asked, 2); self.rows.append(self.one("Shop2", "example.com", -1)); c[0] += 86400; B.tick(); self.assertEqual(len(self.cards(e)), 2)
+    def test_site_used_later(self):
+        e, c, B = self.make(self.one("Later", "later.net", 60)); B.tick(); self.assertEqual(self.cards(e), []); e.sample([dict(row("Safari", "1.1.1.1"), host="later.net")]); c[0] += 3601; B.tick(); self.assertEqual(self.cards(e), [("Later", "look", "Later")]); self.assertEqual(self.asked, 1)      # known for two months, so calm
+    def test_unconfirmed_and_private(self):
+        e, c, B = self.make(self.one("Maybe", "chat.org", IsVerified=False), self.one("Secret", "example.com", IsSensitive=True)); B.tick(); self.assertEqual(self.cards(e), [("Maybe", "look", "Maybe"), ("A site you use", "danger", "Secret")]); n = " ".join(x["title"] + x["body"] for x in e.notices()); self.assertNotIn("Secret", n); self.assertNotIn("Secret", json.dumps(B.view())); self.assertEqual(list(B.known().values()).count(None), 0); self.assertNotIn("example.com", B.known())
+    def test_a_bad_answer_keeps_the_old_list(self):
+        e, c, B = self.make(self.one("Shop", "example.com")); B.tick(); n = len(B.list)
+        for bad in ([], {"error": 1}, [dict(Domain="x.com")], urllib.error.URLError("down"), ValueError("no json")): self.rows = bad; c[0] += 90000; B.tick(); self.assertEqual(len(B.list), n); self.assertTrue(B.error)
+        again = BR.Breaches(e, lambda: 1 / 0, B.path); self.assertEqual(len(again.list), n); c[0] += 8 * 86400; self.assertTrue(B.view()["stale"])
+    def test_note_in_the_tree(self):
+        now = TR.midnight() + 7200; e, c = engine(now); e.sample([dict(row("Safari", "1.1.1.1"), host="www.shop.example.com")], ts=now); e.breaches = types.SimpleNamespace(known=lambda: {"example.com": "August 2026"}); self.assertEqual(TR.view(e, "Safari")["sites"][0]["breach"], "August 2026")
+
+
+class Branches(unittest.TestCase):
+    """The tree, the page of one app and its buttons."""
+    def make(self):
+        self.t = TR.midnight() + 3600 * 5; e, c = engine(self.t); hit = lambda app, ip, host="", tool="", out=100, ago=0: e.sample([dict(row(app, ip, bout=out, bin=0, path=f"/Applications/{app}.app/Contents/MacOS/x"), host=host, tool=tool)], ts=self.t - ago)
+        hit("Cursor", "104.16.0.1", "registry.npmjs.org", "/x/node", 500); hit("Cursor", "104.16.0.2", "www.npmjs.org", "/x/node", 50); hit("Cursor", "1.1.1.1", "api.cursor.sh", out=70, ago=3 * 86400); hit("Cursor", "1.1.1.1", "api.cursor.sh", out=70); hit("Cursor", "8.8.8.8", out=5); hit("Mail", "104.16.0.1", "registry.npmjs.org", out=1); return e, c, hit
+    def test_sites(self):
+        e, c, hit = self.make(); v = TR.view(e, "Cursor"); S = {x["site"]: x for x in v["sites"]}; self.assertEqual([(x["tool"], x["site"], x["o"]) for x in v["sites"]][:2], [("node", "npmjs.org", 550), ("", "cursor.sh", 70)]); self.assertEqual((v["n"], v["o"]), (3, 625)); n = S["npmjs.org"]; self.assertEqual((n["new"], n["others"], n["names"], n["ip"], n["port"]), (True, 1, 2, "104.16.0.1", 443)); self.assertFalse(S["cursor.sh"]["new"])
+        full = TR.sites(e, "Cursor", TR.midnight(6)); self.assertEqual([x["o"] for x in full if x["site"] == "cursor.sh"], [140]); un = [x for x in full if not x["named"]][0]; self.assertEqual(un["hosts"][0]["at"][0]["ip"], "8.8.8.8"); self.assertIsNone(TR.view(e, "Nobody")); self.assertEqual([a["app"] for a in TR.view(e)["apps"]], ["Cursor", "Mail"]); self.assertEqual(TR.view(e)["apps"][0]["n"], 3)
+    def test_bad_sites_come_first_and_only_they_are_red(self):
+        e, c, hit = self.make(); hit("Cursor", "104.16.0.9", "bad.example.org", out=1); x = TR.view(e, "Cursor")["sites"]; self.assertEqual([y["site"] for y in x if y["bad"]], ["example.org"]); self.assertEqual(x[0]["site"], "example.org")
+    def test_everything_about_an_app(self):
+        e, c, hit = self.make(); e.known.name("/Applications/Cursor.app/Contents/MacOS/x", "Cursor"); e.access = types.SimpleNamespace(permissions={"Camera": [dict(app="Cursor", since=50), dict(app="cursor", since=9), dict(app="Other", since=1)]}, openers=[dict(app="Cursor", ports="3000")]); e.extra = types.SimpleNamespace(typing=["Cursor"]); e.s.set("startup", {"/L/com.cursor.up.plist": ["/Applications/Cursor.app/Contents/up"], "/L/z.plist": ["/bin/z"]}); e.alert("door", "look", "Cursor", "3000", "Cursor now accepts connections")
+        a = TR.about_app(e, "Cursor"); self.assertEqual((a["may"], a["typing"], a["ports"], a["starts"], a["urgent"], len(a["days"]), a["totals"]["o"]), ([dict(what="Camera", since=9)], True, "3000", ["com.cursor.up"], False, 14, 625)); self.assertEqual([f["why"] for f in a["found"]], ["Cursor now accepts connections"]); self.assertLessEqual(a["first"], self.t - 3 * 86400); self.assertIsNone(TR.about_app(e, "x' OR 1"))
+    def test_buttons(self):
+        e, c, hit = self.make(); ran, dead = [], []; act = lambda w, app="Cursor", found=(7, 8): TR.act(e, w, app, run=lambda a, **k: ran.append(a), kill=lambda p, s: dead.append(p), find=lambda p: list(found))
+        self.assertIn("error", act("quit")); self.assertEqual(dead, []); e.alert("malware", "danger", "Cursor", "x", "Cursor contacted x"); self.assertEqual(act("quit"), dict(ok=True, n=2)); self.assertEqual(dead, [7, 8]); self.assertIn("error", act("quit", found=())); self.assertEqual(act("privacy"), dict(ok=True)); self.assertTrue(ran[-1][1].startswith("x-apple.systempreferences:")); self.assertIsNone(act("rm")); self.assertIn("error", act("finder", "Nobody")); self.assertIn("error", act("finder"))
+        look = lambda: f"  11 {os.getuid()} /Applications/Cursor.app/Contents/MacOS/x\n 12 {os.getuid()} /Applications/Cursor.app.evil/x\n 13 0 /Applications/Cursor.app/Contents/root\n {os.getpid()} {os.getuid()} /Applications/Cursor.app/me\n"
+        self.assertEqual(TR.pids("/Applications/Cursor.app/Contents/MacOS/x", look), [11]); self.assertEqual([TR.pids(p, look) for p in ("", "/", "/Applications", "path.opt/x")], [[]] * 4)
+
+
+class Reviewed(unittest.TestCase):
+    """From the second outside review."""
+    T = 1_800_000_000
+    def test_two_bad_sites_on_one_address(self):
+        e, c = engine(self.T); e.feeds.hosts["worse.example.org"] = dict(name="HostList", what="Malware site"); hit = lambda h: e.sample([dict(row("Chrome", "104.16.0.1"), host=h)]); F = lambda: [(f["value"], f["status"]) for f in e.s.q("SELECT * FROM findings WHERE kind='malware' ORDER BY id")]
+        hit("bad.example.org"); e.answer(1, "normal"); hit("bad.example.org"); hit("worse.example.org"); hit("fine.example.org"); self.assertEqual(F(), [("bad.example.org", "normal"), ("worse.example.org", "open")])
+        e.sample([row("Chrome", "203.0.114.5")]); self.assertEqual(F()[-1], ("203.0.114.5", "open"))
+    def test_date_inside_a_list(self):
+        for text, want in (("# x\n# Last updated: 2026-03-04 14:28:39 UTC   #\n1.2.3.4\n", 1772634519), ("# Updated: 2026-12-29T00:10:11Z\n0.0.0.0 a.b\n", 1798503011), ('{"cidr":"1.2.3.0/24"}\n{"type":"metadata","timestamp":1798462604,"size":1}', 1798462604), ("#ip,ioc\n1.2.3.4,x\n", None), ("0.0.0.0 updated: 2026-01-01 00:00:00", None)): self.assertEqual(FD.dated(text), want, text)
+        e, c = engine(self.T); e.began = 0; e.alerts_at = time.time(); one = dict(name="A", sure=True, updated=time.time(), stale=True, sleeps=False); e.feeds.status = [one, dict(one, name="B", sleeps=True), dict(one, name="C", sure=False), dict(one, name="D", stale=False)]; e.access = None; e.knock_fails = 0
+        self.assertEqual([h for h in V.health(e, time.time()) if "list" in h], ["Malware list no longer updated by its maker: A"])
+    def test_threatfox_only_certain_entries(self):
+        R = lambda ioc, kind="domain", sure=100, hacked=False: dict(ioc=ioc, ioc_type=kind, confidence_level=sure, is_compromised=hacked); t = self.T
+        got = FD.fox_lists([R("Evil.example.org."), R("maybe.example.org", sure=75), R("hacked.example.org", hacked=True), R("http://x.example.org/a", "url"), R("bad name"), R("203.0.114.9:443", "ip:port"), R("76.76.21.21:80", "ip:port", 50)], dict(foxsite=f"# Updated: x\n0.0.0.0 older.example.org # {t - 86400}\n0.0.0.0 gone.example.org # {t - 61 * 86400}\nrubbish\n"), t)
+        self.assertEqual(parse_hosts(got["foxsite"]), {"evil.example.org", "older.example.org"}); self.assertEqual([str(n) for n in parse(got["foxip"])], ["203.0.114.9/32"]); self.assertEqual(FD.dated(got["foxsite"]), t); self.assertEqual(FD.fox_lists([], got, t + 5)["foxip"].split("\n")[1], got["foxip"].split("\n")[1])
+        with tempfile.TemporaryDirectory() as d:
+            p = d + "/.env"; self.assertEqual(FD.fox_key(p), "")
+            for text, want in (("THREATFOX_KEY=" + "a" * 48 + "\n", "a" * 48), ("OTHER=1\n", ""), ("THREATFOX_KEY=a b\n", "")):
+                with open(p, "w") as f: f.write(text)
+                self.assertEqual(FD.fox_key(p), want)
+
+    def test_history_counts_a_finished_day_once(self):
+        now = int(time.time()); e, c = engine(now); day = lambda b: int((datetime.datetime.fromtimestamp(now).replace(hour=12, minute=0, second=0, microsecond=0) - datetime.timedelta(days=b)).timestamp())
+        for b in (3, 1): e.sample([row(bout=100, bin=7)], ts=day(b), live=False)
+        D = lambda: [(d["o"], d["i"], d["apps"]) for d in V.days(e.s)]; self.assertEqual(D(), [(100, 7, 1)] * 2); real = e.s.slow; asked = []; e.s.slow = lambda *a: asked.append(a) or real(*a); self.assertEqual(D(), [(100, 7, 1)] * 2); self.assertEqual(len(asked), 2)      # only the oldest row and today
+        e.sample([row("Mail", bout=5, bin=0)], ts=day(1), live=False); self.assertEqual(D(), [(105, 7, 2), (100, 7, 1)])      # filled in later, so counted again
+    def test_long_looks_do_not_hold_up_recording(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = Store(d + "/m/x.db"); s.event("x", "one"); got = []
+            with s.side_lock:
+                t = threading.Thread(target=lambda: got.append(s.slow("SELECT text FROM events"))); t.start(); s.event("x", "two"); self.assertEqual(got, [])
+            t.join(5); self.assertEqual(len(got[0]), 2); self.assertRaises(sqlite3.OperationalError, s.slow, "DELETE FROM events")
+
+
+class Calm(unittest.TestCase):
+    """Review shows what needs you. The rest is a line in the activity log."""
+    T = 1_800_000_000
+    def make(self, **who):
+        """who: app name with underscores = (kind of signature, team)"""
+        e, c = engine(self.T); c[0] += LEARN + 7200; self.who = {f"/Apps/{k}.app/x": v for k, v in who.items()}; old = EN.signer, EN.team; self.addCleanup(lambda: (setattr(EN, "signer", old[0]), setattr(EN, "team", old[1])))
+        EN.signer = lambda p: (self.who.get(p, ("none", None))[0], "Who made it."); EN.team = lambda p: self.who.get(p, ("none", None))[1]; e.known.look = EN.team; return e, c
+    def net(self, app, ip="1.1.1.1"): return row(app, ip, path=f"/Apps/{app}.app/x")
+    def cards(self, e, status="open"): return [(f["kind"], f["app"], f["level"]) for f in e.s.q("SELECT * FROM findings WHERE status=? ORDER BY id", status)]
+
+    def test_known_developers_only_reach_the_log(self):
+        e, c = self.make(Mail=("apple", "apple"), Game=("store", "G1"), Slack=("developer", "S1"), Slackbar=("developer", "S1"), Fresh=("developer", "F1"), Odd=("none", None))
+        for a in ("Mail", "Game", "Slack", "Slackbar", "Fresh", "Odd"): e.known.name(f"/Apps/{a}.app/x", a)
+        for a in ("Mail", "Game", "Slack", "Slackbar", "Fresh", "Odd"): e.sample([self.net(a)])
+        self.assertEqual(self.cards(e), [("new-app", "Fresh", "look"), ("new-app", "Odd", "look")]); c[0] += 7200      # the first app of a new developer, and one nobody vouches for
+        for a in ("Mail", "Slack", "Fresh", "Odd"): e.sample([self.net(a, "17.253.144.10")])
+        self.assertEqual([x for x in self.cards(e) if x[0].startswith("first")], [k for k in [("first-company", "Odd", "look"), ("first-country", "Odd", "look")] if k in self.cards(e)]); self.assertIn(("first-company", "Odd", "look"), self.cards(e))
+        self.assertTrue(e.s.q("SELECT 1 FROM events WHERE kind='first-company' AND text LIKE 'Slack contacted%'")); self.assertTrue(e.s.q("SELECT 1 FROM events WHERE kind='new-app' AND text LIKE 'Mail went online%'"))
+
+    def test_malware_is_never_quiet(self):
+        e, c = self.make(Mail=("apple", "apple")); e.known.name("/Apps/Mail.app/x", "Mail"); e.sample([self.net("Mail", "203.0.114.5")]); self.assertEqual(self.cards(e), [("malware", "Mail", "danger")])
+
+    def test_homebrew_and_moved_files(self):
+        e, c = self.make(); self.who.update({"path.opt/homebrew/Cellar/git/*/bin/git-x": ("unknown", None), "/gone/Slack": ("unknown", None), "/gone/Other": ("unknown", None), "/tmp/homebrew/Cellar/x": ("none", None)}); e.s.x("INSERT INTO who VALUES('r','Slack','Slack','S1')")
+        self.assertEqual([e.vouched(a, p) for a, p in (("git-x", "path.opt/homebrew/Cellar/git/*/bin/git-x"), ("Slack", "/gone/Slack"), ("Other", "/gone/Other"), ("x", "/tmp/homebrew/Cellar/x"))], ["brew", "developer", "", ""])
+
+    def test_a_twin_still_gets_a_card(self):
+        e, c = self.make(Slack=("developer", "S1")); e.known.name("/Apps/Slack.app/x", "Slack"); self.who["/Bad/Slack.app/x"] = ("developer", "Z9"); e.s.x("INSERT INTO who VALUES('q','Notes','Notes','Z9')"); n = e.known.name("/Bad/Slack.app/x", "Slack"); self.assertNotEqual(n, "Slack"); e.sample([row(n, "1.1.1.1", path="/Bad/Slack.app/x")]); self.assertEqual([x[0] for x in self.cards(e)], ["new-app"])
+
+    def test_old_cards_move_once(self):
+        e, c = self.make(Slack=("developer", "S1"), Odd=("none", None))
+        for a in ("Slack", "Odd"): e.s.x("INSERT INTO apps VALUES(?,?,1)", a, f"/Apps/{a}.app/x"); e.finding(self.T, "first-company", "look", a, "X", "", "why")
+        e.alert("backup", "look", "Time Machine", "none", "no backup"); e.hush(); self.assertEqual([x[:2] for x in self.cards(e)], [("first-company", "Odd"), ("backup", "Time Machine")]); self.assertEqual(self.cards(e, "logged"), [("first-company", "Slack", "look")]); e.s.x("UPDATE findings SET status='open'"); e.hush(); self.assertEqual(len(self.cards(e)), 3)
+
+    def test_several_signs_become_one_urgent_card(self):
+        e, c = self.make(Odd=("none", None)); e.sample([self.net("Odd")]); self.assertEqual(self.cards(e), [("new-app", "Odd", "look")]); e.alert("permission", "look", "Odd", "Screen recording", "Odd was given a new permission", detail="com.odd")
+        self.assertEqual(self.cards(e), [("combo", "Odd", "danger")]); self.assertEqual(len(self.cards(e, "part")), 2); f = e.s.q("SELECT * FROM findings WHERE kind='combo'")[0]; self.assertEqual(f["why"], "Odd, a program without a known developer, went online for the first time and was given a permission: screen recording, all within a day"); self.assertIn("com.odd", f["detail"])
+        n = e.notices(); self.assertEqual([(x["title"], x["urgent"]) for x in n], [("An unknown program does several unusual things", True)]); e.alert("door", "look", "Odd", "p", "Odd now accepts connections"); self.assertEqual(self.cards(e), [("combo", "Odd", "danger")]); self.assertIn("lets other devices connect", e.notices()[0]["body"]); self.assertEqual(e.notices(), [])
+        self.assertTrue(V.todo(dict(f, app="Odd"))[1].startswith("Not you?"))
+
+    def test_installing_a_normal_app_is_calm(self):
+        e, c = self.make(Zoom=("developer", "Z1")); e.known.name("/Apps/Zoom.app/x", "Zoom"); e.sample([self.net("Zoom")]); e.alert("startup", "look", "Zoom", "Z1", "Zoom added a background service"); e.alert("permission", "look", "Zoom", "Camera", "x"); self.assertEqual(self.cards(e), [("combo", "Zoom", "look")]); self.assertNotIn("without a known developer", e.s.q("SELECT why FROM findings WHERE kind='combo'")[0]["why"])
+        e.answer(e.s.q("SELECT id FROM findings WHERE kind='combo'")[0]["id"], "normal"); e.alert("permission", "look", "Zoom", "Microphone", "x"); self.assertEqual(self.cards(e), [("permission", "Zoom", "look")])      # you said Zoom is fine: a new sign is shown by itself, never swallowed
+
+    def test_a_script_counts_as_unknown(self):
+        e, c = self.make(); self.who[""] = ("unknown", None); e.alert("tool", "look", "scr", "/x/scr", "scr went online"); e.alert("startup", "look", "scr", "", "scr was set to start"); self.assertEqual(self.cards(e), [("combo", "scr", "danger")])
+
+    def test_signs_far_apart_or_alike_stay_single(self):
+        e, c = self.make(Odd=("none", None)); e.sample([self.net("Odd")]); c[0] += 2 * 86400; e.alert("permission", "look", "Odd", "Camera", "x"); e.alert("permission", "look", "Odd", "Microphone", "x"); self.assertEqual({x[0] for x in self.cards(e)}, {"new-app", "permission"}); e.alert("door", "look", "Else", "p", "x"); self.assertNotIn("combo", {x[0] for x in self.cards(e)})
+
+
+class WaysIn(unittest.TestCase):
+    """SSH keys, admin rights and the hosts file."""
+    KEY = "ssh-ed25519 " + "A" * 40
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); d = self.d = self.dir.name; self.addCleanup(self.dir.cleanup); [os.makedirs(f"{d}/{x}") for x in ("home/.ssh", "etc/ssh/sshd_config.d", "etc/pam.d", "etc/sudoers.d")]
+        self.put("home/.ssh/authorized_keys", f"# mine\n{self.KEY} me@laptop\n"); self.put("etc/hosts", "127.0.0.1 localhost\n"); self.put("etc/sudoers", "x"); self.put("etc/ssh/sshd_config", "# c\nUsePAM yes\n"); self.put("etc/pam.d/sudo", "auth required pam_opendirectory.so\n")
+        self.e, self.c = engine(1_800_000_000); self.w = WA.Watch(self.e); self.os = "24A1"; self.look()
+    def put(self, p, text):
+        with open(f"{self.d}/{p}", "w") as f: f.write(text)
+    def look(self): self.w.check_ways(lambda: WA.ways(self.d + "/home", self.d + "/etc"), lambda: self.os); return [(f["app"], f["level"], f["status"]) for f in self.e.s.q("SELECT * FROM findings ORDER BY id")]
+    def said(self): return [r["text"] for r in self.e.s.q("SELECT text FROM events WHERE kind='way' ORDER BY id")]
+
+    def test_first_look_is_silent(self): self.assertEqual(self.look(), []); self.assertEqual(self.w.keys, [dict(name="me@laptop", since=0)])
+    def test_new_key(self):
+        self.put("home/.ssh/authorized_keys", f"{self.KEY} me@laptop\nfrom=\"1.2.3.4\" ssh-rsa {'B' * 40}== evil\n"); self.e.access = types.SimpleNamespace(doors={22}); self.assertEqual(self.look(), [("SSH key", "danger", "open")]); w = self.e.s.q("SELECT why, detail FROM findings")[0]; self.assertIn("evil. SSH is on right now", w["why"]); self.assertEqual(self.look(), [("SSH key", "danger", "open")]); self.assertNotIn("B" * 40, json.dumps(self.e.s.get("ways")))
+        self.assertEqual([k["name"] for k in self.w.keys], ["me@laptop", "evil"]); self.assertEqual(self.e.notices()[0]["title"], "Someone may have opened a way into this Mac"); self.put("home/.ssh/authorized_keys", ""); self.look(); self.assertEqual(self.said()[-1], "SSH key: 2 entries were removed"); self.assertEqual(V.todo(dict(kind="way", app="SSH key", level="danger", value=""))[1][:8], "Not you?")
+    def test_very_first_key(self):
+        os.remove(f"{self.d}/home/.ssh/authorized_keys"); self.look(); self.assertEqual(self.w.keys, []); self.put("home/.ssh/authorized_keys", f"{self.KEY} first\n"); self.assertEqual(self.look(), [("SSH key", "danger", "open")])
+    def test_renamed_key_is_the_same_key(self): self.put("home/.ssh/authorized_keys", f"{self.KEY} other name\n"); self.assertEqual(self.look(), [])
+    def test_hosts(self):
+        self.put("etc/hosts", "127.0.0.1 localhost\n10.129.2.4 lab.htb\n0.0.0.0 ads.example.com\n192.168.1.4 nas\n"); self.assertEqual(self.look(), []); self.assertEqual(self.said(), ["Hosts file: 3 local entries added"])
+        self.put("etc/hosts", "127.0.0.1 localhost\n203.0.113.9 mybank.com\n"); self.assertEqual(self.look(), [("Hosts file", "look", "open")]); self.put("etc/hosts", "127.0.0.1 localhost\n0.0.0.0 swscan.apple.com\n"); self.look(); self.assertIn("from reaching Apple", self.e.s.q("SELECT why FROM findings ORDER BY id")[-1]["why"])
+    def test_admin_rights(self):
+        self.put("etc/sudoers.d/zz", "ALL"); self.assertEqual(self.look(), [("Admin rights", "danger", "open")]); self.put("etc/sudoers.d/zz", "ALL ALL"); self.look(); f = self.e.s.q("SELECT level, why FROM findings ORDER BY id")[-1]; self.assertEqual((f["level"], f["why"]), ("look", "The rules for who gets admin rights were changed: zz"))
+    def test_macos_update_is_no_alarm(self):
+        self.os = "24A2"; self.put("etc/ssh/sshd_config", "UsePAM no\n"); self.put("etc/pam.d/sudo", "auth new\n"); self.put("etc/sudoers", "xyz"); self.assertEqual(self.look(), []); self.assertEqual(len(self.said()), 3); self.put("etc/ssh/sshd_config", "PermitRootLogin yes\n"); self.assertEqual(self.look(), [("SSH settings", "look", "open")])
+    def test_unreadable_proves_nothing(self):
+        self.w.check_ways(lambda: {}, lambda: self.os); self.assertEqual(self.look(), []); os.remove(f"{self.d}/home/.ssh/authorized_keys"); os.makedirs(f"{self.d}/home/.ssh/authorized_keys"); self.assertEqual(self.look(), []); self.assertNotIn("SSH key", WA.ways(self.d + "/home", self.d + "/etc"))
+
+
+class Damage(unittest.TestCase):
+    def setUp(self): t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup); self.p = t.name + "/m/macwatch.db"
+    def day(self, n): return 1_800_000_000 + n * 86400
+    def spoil(self, p, a=0, n=4000):
+        for x in ("-wal", "-shm"):
+            if os.path.exists(p + x): os.remove(p + x)
+        with open(p, "r+b") as f: f.seek(a); f.write(os.urandom(n))
+    def test_goes_on_with_the_newest_good_copy(self):
+        s = Store(self.p)
+        for i in range(5): s.set("n", i); s.copy(self.day(i)); s.copy(self.day(i))
+        self.assertEqual(len(os.listdir(os.path.dirname(self.p) + "/copies")), 3); self.assertEqual(len(s.copies()), 3); self.assertEqual([oct(os.stat(x).st_mode & 0o777) for x in (s.copies()[0], os.path.dirname(s.copies()[0]))], ["0o600", "0o700"]); s.set("n", 99); s.db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); s.db.close(); self.spoil(self.p); self.spoil(sorted(s.copies())[-1])
+        s = Store(self.p); self.assertEqual((s.get("n"), s.mended), (3, time.strftime("%Y-%m-%d", time.localtime(self.day(3))))); s.set("n", 5); s.db.close(); s = Store(self.p); self.assertEqual((s.get("n"), s.mended), (5, None)); self.assertTrue(os.path.exists(os.path.dirname(self.p) + "/damaged/macwatch.db"))
+    def test_without_a_copy_it_starts_empty(self):
+        s = Store(self.p); s.set("n", 1); s.db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); s.db.close(); self.spoil(self.p); s = Store(self.p); self.assertEqual((s.get("n"), s.mended), (None, "")); s.set("n", 2); self.assertEqual(s.get("n"), 2)
+    def test_damage_in_the_middle(self):
+        s = Store(self.p); [s.event("x", "y" * 300) for _ in range(2000)]; s.copy(self.day(0)); s.db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); s.db.close(); self.spoil(self.p, 100_000, 200_000); s = Store(self.p); self.assertIsNotNone(s.mended); self.assertEqual(s.q("SELECT COUNT(*) n FROM events")[0]["n"], 2000)
+    def test_busy_or_full_is_not_damaged(self):
+        for t in ("database is locked", "database or disk is full", "disk I/O error", "unable to open database file"): self.assertFalse(damaged(sqlite3.OperationalError(t)), t)
+        self.assertTrue(damaged(sqlite3.DatabaseError("database disk image is malformed"))); self.assertFalse(damaged(ValueError("malformed"))); s = Store(self.p); two = Store(self.p); s.db.execute("BEGIN IMMEDIATE"); self.assertIsNone(two.mended); s.db.execute("COMMIT")
+    def test_a_bad_database_never_replaces_a_good_copy(self):
+        s = Store(self.p); s.copy(self.day(0)); real, s.db = s.db, types.SimpleNamespace(execute=lambda *a: types.SimpleNamespace(fetchone=lambda: ["row 3 missing"])); self.assertRaises(sqlite3.DatabaseError, s.copy, self.day(1)); self.assertEqual(len(s.copies()), 1); s.db = real
+
+
 class Door(unittest.TestCase):
     caller, inside, cookie = "", V.phone_path("k" * 40), "mac_watch=" + V.sign("k" * 40, "browser")
     @classmethod
@@ -1337,6 +1533,17 @@ class Door(unittest.TestCase):
         except urllib.error.HTTPError as x: return x.code
     def test_reads(self):
         for p in ("/", "/app.js", "/api/state", "/api/findings", "/api/apps", "/api/lists", "/api/updates", "/api/access", "/api/away", "/api/replay", "/api/replay?at=1800000000", "/api/days", "/api/week", "/api/day?at=1800000000", "/api/search?q=ab", "/app.webmanifest", "/icon-180.png", "/splash-iphone-p.jpg", "/splash-ipad3-l.jpg"): self.assertEqual(self.ask(p), 200, p)
+    def test_buttons_only_from_this_macs_own_page(self):
+        ok = dict(X_Mac_Watch="1", Origin="http://127.0.0.1:18787"); type(self).caller = ""; bad = dict(what="rm", app="x"); self.assertEqual(self.ask("/api/act", bad, **ok), 400); self.assertEqual(self.ask("/api/act", bad), 403); self.assertEqual(self.ask("/api/act", bad, **dict(ok, Cookie="")), 401); self.assertEqual(self.ask("/api/act", dict(app="x"), **ok), 400)
+        for p in ("/api/tree", "/api/tree?app=nobody", "/api/sites?app=x&days=9999999", "/api/sites?app=x&days=-1", "/tree.js"): self.assertIn(self.ask(p), (200, 404), p)
+        for p in ("/api/tree", "/api/app?name=x"): self.assertEqual(self.ask(p, Cookie=""), 401)
+
+    def test_broken_requests_are_let_go(self):
+        def go(size, extra=b""):
+            with socket.create_connection(("127.0.0.1", 18787), 5) as s: s.sendall(b"POST /api/finding HTTP/1.1\r\nHost: 127.0.0.1:18787\r\nCookie: " + self.cookie.encode() + b"\r\nX-Mac-Watch: 1\r\nOrigin: http://127.0.0.1:18787\r\nContent-Length: " + size + b"\r\n" + extra + b"\r\n"); return s.recv(100).split(b"\r\n")[0]
+        for size in (b"-1", b"abc", b"+5", b"1e3", b"9" * 40): self.assertIn(b" 400 ", go(size), size)
+        self.assertIn(b" 400 ", go(b"2", b"Transfer-Encoding: chunked\r\n")); self.assertIn(b" 413 ", go(b"999999")); self.assertEqual(self.ask("/api/state"), 200); self.assertEqual(self.srv.RequestHandlerClass.timeout, 60)
+
     def test_locked_without_the_key(self):
         for c in ("", "mac_watch=wrong", "other=1", "mac_watch=" + "k" * 40):
             for p in ("/api/state", "/api/live", "/api/findings"): self.assertEqual(self.ask(p, Cookie=c), 401, p)

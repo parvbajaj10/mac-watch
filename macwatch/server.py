@@ -1,16 +1,16 @@
 """Local web server. Answers only this Mac, only for its own page."""
 import hashlib, hmac, io, json, os, queue, re, secrets, select, socket, subprocess, threading, time
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-from . import explain, phone
+from . import explain, phone, tree
 from .engine import REMOTE_TOOLS, expected
 from .apps import about, is_browser, owner, real_path, signer
 from .devices import offer_exit
 from .geo import DATA, ROOT
 
 WEB = os.path.join(ROOT, "web")
-FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/globe.js": ("globe.js", "text/javascript"),
+FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/globe.js": ("globe.js", "text/javascript"), "/tree.js": ("tree.js", "text/javascript"),
          "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
          "/land.bin": ("land.bin", "application/octet-stream"),
          "/land.txt": ("land.txt", "text/plain"), "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
@@ -99,6 +99,18 @@ def todo(f):
                 "Not you? Turn it off in System Settings, General, Login Items & Extensions.", "Then find the program shown under Details, and delete it if you do not recognise it."]
     if f["kind"] == "permission":
         return ["Did you just allow this? Then mark it as expected.", "Not you? Remove it in System Settings, Privacy & Security, then find out what the app is."]
+    if f["kind"] == "combo" and f["level"] == "danger":
+        return [f"Did you build {app} or get it from a place you trust? Then mark it as expected.", f"Not you? Quit {app}, turn it off in System Settings, General, Login Items & Extensions, and take away its permissions in Privacy & Security.", "Delete it, then change the passwords you typed since it appeared, from another device.", "Details lists everything it did."]
+    if f["kind"] == "combo":
+        return [f"Did you just install or update {app}? Then mark it as expected.", f"Not you? Quit {app}, delete it, and look for it in Login Items & Extensions and Privacy & Security in System Settings.", "Details lists everything it did."]
+    if f["kind"] == "way":
+        return {"SSH key": ["Did you or a tool you use just add this key? Then mark it as expected.", "Not you? Turn off Remote Login in System Settings, General, Sharing. Then open ~/.ssh/authorized_keys and delete the line shown under Details.", "Change your Mac's password, and look at Review and Access for anything new around the same time."],
+                "Hosts file": ["Did you or a developer tool add this? Then mark it as expected.", "Not you? Open /etc/hosts and remove the lines shown under Details. They can send a website's name to somebody else's computer."]}.get(app, ["Did you change this, or did you just install a tool that needs it? Then mark it as expected.", "Not you? Look at what is shown under Details, undo it, and change your Mac's password."])
+    if f["kind"] == "breach":
+        return (["Do you have an account there? Change its password. Type the address yourself, and do not use a link from an email.", "Used the same password anywhere else? Change it there too. That is how most accounts are taken over.", "Turn on two-step sign-in or a passkey for it.", "No account there? Then nothing of yours leaked, and you can mark it as expected."] if "Passwords leaked" in f["why"]
+                else ["Your password is not affected.", "Do you have an account there? Expect emails and messages that know your name or address, and do not follow links in them.", "No account there? Then mark it as expected."])
+    if f["kind"] == "repair":
+        return ["Nothing to do: Mac Watcher repaired itself and runs normally.", "Happens again? The disk may be failing. Run First Aid in Disk Utility and make a backup."]
     if f["kind"] == "new-app":
         return ["Did you just install or run it? Then mark it as expected.", "Not you? Quit it, and look at where it is stored before deleting it."]
     if f["kind"] == "suspect":
@@ -117,6 +129,9 @@ def health(e, now):
     if e.knock_fails >= 3: out.append("KnockKnock's daily scan keeps failing, so rare kinds of startup items go unseen. Open KnockKnock once to see why")
     if getattr(e, "updates", None) and e.updates.late(): out.append("Updates and security holes have not been checked for three weeks. The reason is in the Updates tab")
     if old: out.append(f"Malware list out of date: {', '.join(old)}")
+    dead = [f["name"] for f in e.feeds.status if f["sure"] and f.get("stale") and not f.get("sleeps") and f["name"] not in old]      # it still downloads, but nobody adds to it any more
+    if getattr(e, "breaches", None) and now - e.began > 7200 and now - e.breaches.at > 7 * 86400: out.append("The list of data breaches has not been updated for a week, so new ones go unseen")
+    if dead: out.append(f"Malware list no longer updated by its maker: {', '.join(dead)}")
     return out
 
 
@@ -150,9 +165,17 @@ def log(s, n=0, a=0, z=1 << 40):
 
 def days(s):
     """Every day that is still kept, newest first."""
-    return s.q("""SELECT d.*, (SELECT COUNT(*) FROM findings WHERE ts>=d.at AND ts<d.at+86400) n, (SELECT COUNT(*) FROM findings WHERE level='danger' AND ts>=d.at AND ts<d.at+86400) bad
-        FROM (SELECT CAST(strftime('%s', day, 'utc') AS INTEGER) at, SUM(o) o, SUM(i) i, COUNT(DISTINCT app) apps FROM
-            (SELECT date(minute,'unixepoch','localtime') day, app, SUM(bout) o, SUM(bin) i FROM flows GROUP BY 1, 2) GROUP BY day) d ORDER BY at DESC""")
+    oldest, newest = s.slow("SELECT MIN(minute) a, MAX(minute) z FROM flows")[0].values()
+    if oldest is None: return []
+    have, out, today, d = {r["at"]: r for r in s.q("SELECT * FROM day_totals")}, [], midnight(), datetime.fromtimestamp(oldest).replace(hour=0, minute=0, second=0, microsecond=0)
+    while (a := int(d.timestamp())) <= max(today, newest):
+        z = int((d + timedelta(days=1)).timestamp()); r = have.get(a)      # a day that is over never changes, so it is added up once
+        if not r:
+            r = dict(at=a, **s.slow("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i, COUNT(DISTINCT app) apps FROM flows WHERE minute>=? AND minute<?", a, z)[0])
+            if a < today: s.x("INSERT OR REPLACE INTO day_totals VALUES(?,?,?,?)", a, r["o"], r["i"], r["apps"])
+        if r["apps"]: out.append(dict(r, **s.q("SELECT COUNT(*) n, COALESCE(SUM(level='danger'),0) bad FROM findings WHERE ts>=? AND ts<?", a, z)[0]))
+        d += timedelta(days=1)
+    return out[::-1]
 
 
 def recap(s, now=None):
@@ -251,6 +274,12 @@ def api(e, path, qs):
         if d not in names(e): return None
         after = (qs.get("after") or [""])[0]
         return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None, now=int(time.time()), dns=e.lookups.view(d, bool(qs.get("report"))) if getattr(e, "lookups", None) else None)
+    if path == "/api/tree":
+        n = (qs.get("days") or ["0"])[0]; return tree.view(e, (qs.get("app") or [None])[0], min(int(n), 90) if n.isdigit() else 0)
+    if path == "/api/sites":
+        n = (qs.get("days") or ["0"])[0]; return tree.sites(e, (qs.get("app") or [""])[0], tree.midnight(min(int(n), 90) if n.isdigit() else 0))[:300]
+    if path == "/api/app":
+        return tree.about_app(e, (qs.get("name") or [""])[0])
     if path == "/api/away":
         return e.away.view()
     if path == "/api/days":
@@ -370,7 +399,7 @@ def serve(e, hub, port, key=None, who=caller):
     keep = f"mac_watch={pass_}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=34560000"
 
     class H(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+        protocol_version = "HTTP/1.1"; timeout = 60      # a visitor that says nothing more is let go
         def log_message(self, *a): pass
 
         def send(self, code, body, kind="application/json"):
@@ -445,7 +474,9 @@ def serve(e, hub, port, key=None, who=caller):
 
         def do_POST(self):
             if not self.ours(): return
-            n = int(self.headers.get("Content-Length") or 0)
+            size = (self.headers.get("Content-Length") or "0").strip()
+            if not re.fullmatch(r"[0-9]{1,12}", size) or self.headers.get("Transfer-Encoding"): self.close_connection = True; return self.send(400, {"error": "bad request"})
+            n = int(size)
             u = urlparse(self.path); report = u.path == "/api/device"
             if n > (phone.LIMIT if report else 4096) or (report and not self.trusted()): self.close_connection = True; return self.send(413, {"error": "too large"})
             raw = self.rfile.read(n)
@@ -474,6 +505,9 @@ def serve(e, hub, port, key=None, who=caller):
                     w = subject(e, b.get("app", ""), b.get("org", ""), b.get("finding", ""))
                     return self.send(200, explain.ask(e, *w)) if w else self.send(400, {"error": "bad request"})
                 if self.path == "/api/update": return self.send(200, {"ok": True}) if e.updates.click(str(b["what"]), str(b.get("name", ""))) else self.send(400, {"error": "bad request"})
+                if self.path == "/api/act":      # these open or quit something on this Mac, so only its own page may ask
+                    got = tree.act(e, str(b["what"]), str(b.get("app", ""))) if self.headers.get("Host") in allowed else None
+                    return self.send(200, got) if got else self.send(400, {"error": "bad request"})
                 if self.path == "/api/exit": return self.send(200, offer_exit(b.get("on") is True))
                 if self.path == "/api/finding" and b["status"] in ("open", "normal", "done"):
                     e.answer(int(b["id"]), b["status"])

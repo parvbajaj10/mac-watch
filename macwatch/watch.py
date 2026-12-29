@@ -1,5 +1,6 @@
-"""Four quiet checks: is there a backup, does an app send far more than it ever does, who can read what you type, and a fresh list of locations every month."""
-import ctypes, gzip, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
+"""Five quiet checks: is there a backup, does an app send far more than it ever does, who can read what you type, did somebody open a way into this Mac,
+and a fresh list of locations every month."""
+import ctypes, glob, gzip, hashlib, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 from datetime import datetime
 from .apps import is_browser, signer
 from .access import INLINE, runner
@@ -59,8 +60,74 @@ def script(pid, look=output):
     return "something typed in directly"
 
 
+# ---- ways in ----
+def lines(path):
+    """What counts in a settings file: no comments, no empty lines. [] when there is no such file, None when it cannot be read."""
+    try:
+        with open(path, errors="replace") as f: return [" ".join(l.split()) for l in f.read(1_000_000).splitlines() if l.strip() and not l.strip().startswith("#")]
+    except (FileNotFoundError, NotADirectoryError): return []
+    except OSError: return None
+
+
+def ways(home=os.path.expanduser("~"), etc="/etc"):
+    """{what: {id: words}}: everything that lets somebody in or hands out admin rights without a program of its own running. Of a key only its fingerprint is kept."""
+    out, keys = {}, {}
+    for name in ("authorized_keys", "authorized_keys2"):
+        got = lines(os.path.join(home, ".ssh", name))
+        if got is None: keys = None; break
+        for l in got:
+            m = re.search(r"(?:^|\s)((?:sk-)?(?:ssh|ecdsa)-[\w@.-]+)\s+([A-Za-z0-9+/=]+)\s*(.*)$", l)
+            if m: keys[hashlib.sha256((l[:m.start()] + m[2]).encode()).hexdigest()[:16]] = (m[3].strip() or "a key without a name")[:80]
+    if keys is not None: out["SSH key"] = keys
+    def add(what, files):
+        got = [(f, lines(f)) for f in files]
+        if all(l is not None for _, l in got): out[what] = {f"{os.path.basename(f)}: {x}"[:300]: f"{os.path.basename(f)}: {x}"[:300] for f, l in got for x in l}
+    add("Hosts file", [f"{etc}/hosts"]); add("SSH settings", [f"{etc}/ssh/sshd_config", *sorted(glob.glob(f"{etc}/ssh/sshd_config.d/*")), f"{home}/.ssh/rc"]); add("Password check for sudo", [f"{etc}/pam.d/sudo", f"{etc}/pam.d/sudo_local"])
+    try:      # their content is for admins only, but a new or changed file shows
+        files = [f"{etc}/sudoers", *(f"{etc}/sudoers.d/{n}" for n in sorted(os.listdir(f"{etc}/sudoers.d")))]; st = {f: os.stat(f) for f in files}
+        out["Admin rights"] = {f"{f}|{s.st_size}|{int(s.st_mtime)}": f for f, s in st.items()}
+    except OSError: pass
+    return out
+
+
+def build(): return (output("/usr/sbin/sysctl", "-n", "kern.osversion") or "").strip()
+LOCAL = re.compile(r"^hosts: (?:127\.|0\.0\.0\.0|::1|::|fe80|255\.255|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)")      # this Mac itself, a private network or a practice lab
+
+
 class Watch:
-    def __init__(self, engine): self.e, self.backup, self.typing = engine, None, []
+    def __init__(self, engine): self.e, self.backup, self.typing, self.keys = engine, None, [], []
+
+    def check_ways(self, look=ways, version=build):
+        """Malware likes these, because they keep working after it is gone. The first look only writes down what is there."""
+        s, now = self.e.s, int(self.e.now()); found, known, os_ = look(), s.get("ways"), version(); had = known or {}
+        fresh = bool(known) and bool(os_) and s.get("ways_os") not in (None, os_)      # a macOS update rewrites its own files
+        new = {}
+        for what, items in found.items():
+            old = had.get(what); new[what] = {k: (old or {}).get(k) or [v, now if old is not None else 0] for k, v in items.items()}
+            if old is None: continue
+            plus, minus = [items[k] for k in items if k not in old], [old[k][0] for k in old if k not in items]
+            if not plus:
+                if minus: s.event("way", f"{what}: {len(minus)} {'entry was' if len(minus) == 1 else 'entries were'} removed")
+                continue
+            if fresh and what in ("SSH settings", "Password check for sudo", "Admin rights"): s.event("way", f"{what}: changed by the macOS update"); continue
+            self.say(what, plus, [os.path.basename(m) for m in minus])
+        new = {**{k: v for k, v in had.items() if k not in new}, **new}      # what could not be read just now proves nothing
+        if new != known: s.set("ways", new)
+        if os_ and s.get("ways_os") != os_: s.set("ways_os", os_)
+        self.keys = [dict(name=v[0], since=v[1]) for v in new.get("SSH key", {}).values()]
+
+    def say(self, what, plus, gone):
+        n, on = len(plus), 22 in getattr(getattr(self.e, "access", None), "doors", ()); level, value = "look", hashlib.sha256("\n".join(sorted(plus)).encode()).hexdigest()[:12]
+        if what == "SSH key":
+            level, why = "danger", (f"A new key may log in to this Mac over SSH: {plus[0]}" if n == 1 else f"{n} new keys may log in to this Mac over SSH") + (". SSH is on right now" if on else ". SSH is off right now, so it works only once somebody turns it on")
+        elif what == "Hosts file":
+            if all(LOCAL.match(l) for l in plus) and not any("apple.com" in l.lower() for l in plus): return self.e.s.event("way", f"Hosts file: {n} local {'entry' if n == 1 else 'entries'} added")      # only names for this Mac itself, or sites that are blocked
+            why = f"The hosts file has {n} new {'entry' if n == 1 else 'entries'}. " + ("It can stop this Mac from reaching Apple" if any("apple.com" in l.lower() for l in plus) else "It can send the name of a website to another computer")
+        elif what == "Admin rights":
+            added_ = [p for p in plus if os.path.basename(p) not in gone]; level = "danger" if added_ else "look"
+            why = f"A new file hands out admin rights on this Mac: {os.path.basename(added_[0])}" if added_ else f"The rules for who gets admin rights were changed: {', '.join(os.path.basename(p) for p in plus)}"
+        else: why = {"SSH settings": "The settings for logging in over SSH were changed", "Password check for sudo": "The way this Mac checks your password for admin commands was changed"}[what]
+        self.e.alert("way", level, what, value, why, detail="\n".join(plus[:20]))
 
     def check_backup(self, look=output):
         s, now = self.e.s, int(self.e.now()); found = disks(look("/usr/bin/tmutil", "destinationinfo"))

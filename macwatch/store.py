@@ -1,5 +1,5 @@
 """One SQLite file on this Mac. All writes go through one lock."""
-import json, os, sqlite3, threading, time
+import glob, json, os, shutil, sqlite3, threading, time
 from .geo import DATA
 
 SCHEMA = """
@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS phone_net(device TEXT, bundle TEXT, domain TEXT, hits
 CREATE TABLE IF NOT EXISTS phone_use(device TEXT, bundle TEXT, category TEXT, n INTEGER, last INTEGER);
 CREATE TABLE IF NOT EXISTS phone_flow(device TEXT, day INTEGER, app TEXT, remote TEXT, host TEXT, o INTEGER, i INTEGER, first INTEGER, last INTEGER, PRIMARY KEY(device, day, app, remote)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS phone_dns(device TEXT, day INTEGER, host TEXT, n INTEGER, first INTEGER, last INTEGER, PRIMARY KEY(device, day, host)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS day_totals(at INTEGER PRIMARY KEY, o INTEGER, i INTEGER, apps INTEGER);
+CREATE INDEX IF NOT EXISTS flow_app ON flows(app, minute);
 CREATE TABLE IF NOT EXISTS marks(app TEXT, remote TEXT, host TEXT, list TEXT, last INTEGER, PRIMARY KEY(app, remote, host)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS host_name ON hosts(host);
 CREATE TABLE IF NOT EXISTS beats(path TEXT, host TEXT, ts INTEGER, PRIMARY KEY(path, host, ts)) WITHOUT ROWID;
@@ -31,16 +33,66 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 
 
+KEEP = 3      # daily copies
+
+
+def damaged(x):
+    """Really broken, not just busy, full or locked."""
+    return isinstance(x, sqlite3.DatabaseError) and any(w in str(x) for w in ("malformed", "not a database", "damaged"))
+
+
+def sound(db):
+    if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok": raise sqlite3.DatabaseError("damaged")
+
+
 class Store:
     def __init__(self, path=None):
-        path = path or os.path.join(DATA, "macwatch.db")
+        path = path or os.path.join(DATA, "macwatch.db"); self.path, self.mended, self.lock = path, None, threading.RLock(); self.side, self.side_lock = None, threading.Lock()
+        try: self.open(path)
+        except sqlite3.DatabaseError as x:
+            if path == ":memory:" or not damaged(x): raise
+            self.mended = self.mend(path); self.open(path)
+
+    def mend(self, path):
+        """Puts the damaged file aside and goes on with the newest good copy, or empty. The day of that copy, or ''."""
+        try: self.db.close()
+        except (AttributeError, sqlite3.Error): pass
+        aside = os.path.join(os.path.dirname(path), "damaged"); os.makedirs(aside, mode=0o700, exist_ok=True)
+        for end in ("", "-wal", "-shm"):
+            to = os.path.join(aside, os.path.basename(path) + end)
+            if os.path.exists(to): os.remove(to)      # only the last damaged one is kept
+            if os.path.exists(path + end): os.replace(path + end, to)
+        for c in sorted(self.copies(), reverse=True):
+            try:
+                db = sqlite3.connect(c); sound(db); db.close(); shutil.copyfile(c, path); os.chmod(path, 0o600); return c[-13:-3]
+            except (sqlite3.Error, OSError): continue
+        return ""
+
+    def copies(self): return glob.glob(os.path.join(os.path.dirname(self.path), "copies", "macwatch-????-??-??.db"))
+
+    def copy(self, now=None):
+        """One copy a day, the last three are kept. A damaged database never replaces a good copy."""
+        if self.path == ":memory:": return
+        folder = os.path.join(os.path.dirname(self.path), "copies"); to = os.path.join(folder, time.strftime("macwatch-%Y-%m-%d.db", time.localtime(now or time.time()))); part = to + ".part"
+        if os.path.exists(to): return
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        with self.lock:
+            sound(self.db)
+            if os.path.exists(part): os.remove(part)
+            os.close(os.open(part, os.O_CREAT | os.O_RDWR, 0o600)); db = sqlite3.connect(part)
+            try: self.db.backup(db); db.execute("PRAGMA journal_mode=DELETE")
+            finally: db.close()
+        os.replace(part, to)
+        for x in glob.glob(os.path.join(folder, "*.part*")): os.remove(x)
+        for old in sorted(self.copies())[:-KEEP]: os.remove(old)
+
+    def open(self, path):
         if path != ":memory:":
             os.makedirs(os.path.dirname(path), exist_ok=True)
             os.chmod(os.path.dirname(path), 0o700)      # this is a browsing history: owner only
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600)); os.chmod(path, 0o600)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self.db.row_factory = sqlite3.Row
-        self.lock = threading.RLock()
+        self.db.row_factory = sqlite3.Row; sound(self.db)
         self.db.execute("PRAGMA journal_mode=WAL"); self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
         self.db.execute("PRAGMA secure_delete=ON")          # deleted means overwritten, not just forgotten
@@ -54,6 +106,13 @@ class Store:
     def q(self, sql, *a):
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, a).fetchall()]
+
+    def slow(self, sql, *a):
+        """For long looks back. Its own connection, so recording never waits for it."""
+        if self.path == ":memory:": return self.q(sql, *a)
+        with self.side_lock:
+            if self.side is None: self.side = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None); self.side.row_factory = sqlite3.Row; self.side.execute("PRAGMA query_only=ON")
+            return [dict(r) for r in self.side.execute(sql, a).fetchall()]
 
     def x(self, sql, *a):
         with self.lock:
@@ -82,7 +141,7 @@ class Store:
         now = int(time.time()); cut = now - days * 86400
         for table, col in (("flows", "minute"), ("phone_flow", "last"), ("events", "ts"), ("uses", "start"), ("hosts", "last"), ("tools", "last"), ("incoming", "last"), ("programs", "last"),
                            ("findings", "last"), ("marks", "last"), ("explained", "ts"), ("phone_net", "last"), ("phone_dns", "last"), ("phone_use", "last")): self.x(f"DELETE FROM {table} WHERE {col}<?", cut)
-        self.x("DELETE FROM beats WHERE ts<?", now - 3 * 86400)
+        self.x("DELETE FROM beats WHERE ts<?", now - 3 * 86400); self.x("DELETE FROM day_totals WHERE at<?", cut)
         if now - (self.get("pruned") or 0) < 86400: return
         # An address or a company goes when nothing that is left refers to it.
         self.x("DELETE FROM remotes WHERE remote NOT IN (SELECT remote FROM flows UNION SELECT remote FROM findings UNION SELECT remote FROM hosts UNION SELECT remote FROM phone_flow)")

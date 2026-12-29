@@ -1,10 +1,10 @@
 """Takes samples from the sources, places them on the map, stores them and runs the watches."""
-import ipaddress, os, threading, time
+import ipaddress, os, re, threading, time
 from collections import OrderedDict
 from . import geo as G
 from .check import Check
 from .sources import public
-from .apps import Known, Procs, app_name, bundle_name, is_browser, signer
+from .apps import Known, Procs, app_name, bundle_name, is_browser, signer, team
 from .sources import missed
 
 LEARN = 24 * 3600        # first day: write down what is normal, raise nothing except malware
@@ -18,8 +18,13 @@ GENERAL = {"Safari", "Google Chrome", "Firefox", "Arc", "Brave Browser", "Micros
 
 
 # Each of these is an event of its own. "Expected" covers the time it happened, not the next time.
-ONCE = {"protection", "permission", "startup", "trust", "maker", "router", "blind", "door", "power", "device", "upload"}
+ONCE = {"protection", "permission", "startup", "trust", "maker", "router", "blind", "door", "power", "device", "upload", "way", "repair"}
 TOOLBOX = ("/opt/homebrew/", "/usr/local/", os.path.expanduser("~/.nvm/"))       # second copies of curl, git or python here are normal for a developer
+BREWED = re.compile(r"(?:^|[./])(?:opt/homebrew|usr/local)/(?:Cellar|Caskroom)/")
+# Signs that mean more together. Installing any normal app gives two or three at once, so without a known developer they are urgent, and with one they share a calm card.
+SIGNS = {"new-app": ("new", "went online for the first time"), "tool": ("new", "went online for the first time"), "program": ("new", "was downloaded and ran"), "startup": ("stays", "starts by itself"),
+         "permission": ("reaches", "was given a permission: {}"), "keys": ("reads", "can read what you type"), "door": ("opens", "lets other devices connect"), "beat": ("reports", "contacts {} on a timer"),
+         "upload": ("sends", "sent far more than usual"), "suspect": ("suspect", "contacted an address on a list of possible attackers"), "maker": ("maker", "has another developer than before")}
 REMOTE_TOOLS = {"Jump Desktop Connect", "AnyDesk", "TeamViewer", "TeamViewer Host", "RustDesk", "Splashtop Streamer", "ChromeRemoteDesktopHost"}
 
 
@@ -253,8 +258,9 @@ class Engine:
                 for f in ("bin", "bout", "conns", "denied"):
                     g[f] += r[f]
                 g["rtt"] = min((x for x in (g.get("rtt"), r.get("rtt")) if x), default=None)
-        items = []
+        items = []; day = lambda t: int(time.mktime(time.localtime(t)[:3] + (0, 0, 0, 0, 0, -1)))
         def work():
+            if day(ts) != day(self.now()): self.s.x("DELETE FROM day_totals WHERE at=?", day(ts))      # caught up on an earlier day, so its total is counted again
             for g in groups.values():
                 rem = self.remote(g)
                 self.s.x("""INSERT INTO flows VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET
@@ -277,6 +283,44 @@ class Engine:
         return items
 
     # ---- watches ----
+    def vouched(self, app, path):
+        """Who answers for this app: apple, store, developer, brew, or '' for nobody."""
+        kind = signer(path)[0]
+        if kind in ("apple", "store", "developer"): return kind
+        if BREWED.search(path): return "brew"
+        return "developer" if kind == "unknown" and self.s.q("SELECT 1 FROM who WHERE app=? AND team NOT IN ('', 'none')", app) else ""      # an update moved the file, but its developer is on record
+
+    def routine(self, kind, app, path):
+        """Worth a line in the activity log, but not a card."""
+        who = self.vouched(app, path)
+        if kind != "new-app": return bool(who)
+        if who in ("apple", "brew"): return True
+        if self.known.base(app) != app: return False      # shares its name with another app, or runs from an odd place
+        t = team(path) if who == "developer" else None
+        return who == "store" or bool(t and self.s.q("SELECT 1 FROM who WHERE team=? AND app<>? LIMIT 1", t, app))      # the first app of a developer you never had still gets a card
+
+    def hush(self):
+        """Once: cards from before this rule move to the activity log, where their text already is."""
+        if self.s.get("hushed"): return
+        for f in self.s.q("SELECT f.id, f.kind, f.app, a.path FROM findings f LEFT JOIN apps a USING(app) WHERE f.status='open' AND f.kind IN ('new-app','first-company','first-country')"):
+            if self.routine(f["kind"], f["app"], f["path"] or ""): self.s.x("UPDATE findings SET status='logged' WHERE id=? AND status='open'", f["id"])
+        self.s.set("hushed", int(self.now()))
+
+    def combine(self, app, ts):
+        """Several signs from one app within a day become one card."""
+        name = self.known.base(app); same = lambda f: self.known.base(f["app"]).lower() == name.lower()
+        rows = [f for f in self.s.q(f"SELECT * FROM findings WHERE ts>? AND status IN ('open','part') AND kind IN ({','.join('?' * len(SIGNS))}) ORDER BY id", ts - 86400, *SIGNS) if same(f)]
+        if len({SIGNS[f["kind"]][0] for f in rows}) < 2: return
+        old = (self.s.q("SELECT * FROM findings WHERE kind='combo' AND app=? AND value=''", name) or [None])[0]
+        if old and old["status"] == "normal": return      # you said this app is fine, so a new sign gets its own card again
+        path = (self.s.q("SELECT path FROM apps WHERE app=?", app) or [{"path": ""}])[0]["path"] or ""
+        alone = any(f["level"] == "danger" or f["kind"] in ("tool", "program", "beat") for f in rows) or signer(path)[0] == "none"; level = "danger" if alone else "look"
+        did = list(dict.fromkeys(SIGNS[f["kind"]][1].format(f["value"][:1].lower() + f["value"][1:]) for f in rows)); text = ", ".join(did[:-1]) + " and " + did[-1] if len(did) > 1 else did[0]
+        why = f"{name}{', a program without a known developer,' if alone else ''} {text}" + (", all within a day" if alone else ""); detail = "\n".join(dict.fromkeys(l for f in rows for l in [f["why"], *(f["detail"] or "").splitlines()] if l))
+        if not old: self.finding(ts, "combo", level, name, "", rows[0]["remote"] or "", why, detail=detail)
+        elif old["why"] != why or old["status"] != "open": self.s.x("UPDATE findings SET ts=?, last=?, level=?, why=?, detail=?, status='open', notified=0 WHERE id=?", ts, ts, level, why, detail, old["id"]); self.publish(dict(type="finding", level=level, why=why))
+        for f in rows: self.s.x("UPDATE findings SET status='part' WHERE id=? AND status='open'", f["id"])
+
     def _first(self, app, kind, value, ts):
         return self.s.x("INSERT OR IGNORE INTO seen VALUES(?,?,?,?)", app, kind, value, ts).rowcount == 1
 
@@ -294,9 +338,11 @@ class Engine:
         if old is None:
             self.s.event("danger" if level == "danger" else kind, log or why, ts)
             self.publish(dict(type="finding", level=level, why=why))
+            if kind in SIGNS: self.combine(app, ts)
         elif kind in ONCE or old["status"] == "over" or old["status"] == "done" and ts - old["told"] > 600 or again and old["status"] == "normal" and not own_device(value) and ts - old["told"] > 12 * 3600:      # "Dealt with" means: tell me if it happens again
             self.s.x("UPDATE findings SET ts=?, last=?, level=?, why=?, detail=?, status='open', notified=0 WHERE kind=? AND app=? AND value=?", ts, ts, level, why, detail, kind, app, value)
             self.s.event("danger" if level == "danger" else kind, log or why, ts); self.publish(dict(type="finding", level=level, why=why))
+            if kind in SIGNS: self.combine(app, ts)
         else:
             if level == "danger":      # still happening an hour later and nobody has dealt with it: say so again
                 self.s.x("UPDATE findings SET notified=0 WHERE kind=? AND app=? AND value=? AND status='open' AND notified=1 AND told<?", kind, app, value, ts - 3600)
@@ -313,7 +359,7 @@ class Engine:
             self.s.x("INSERT INTO marks VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET list=excluded.list, last=excluded.last", app, rem["remote"], host if hit["entry"] == g.get("host") else "", hit["list"], ts)
             name = hit["entry"] if hit["entry"] == g.get("host") else rem["remote"]
             verb = "tried to reach" if g["denied"] and not g["conns"] else "contacted"
-            self.finding(ts, "malware", "danger", app, rem["remote"], rem["remote"],
+            self.finding(ts, "malware", "danger", app, name, rem["remote"],      # by site: many sites share one address
                          f"{app} {verb} {name}: {hit['what'].lower()}, listed by {hit['list']}")
         new_app = self.s.x("INSERT OR IGNORE INTO apps VALUES(?,?,?)", app, g.get("path", ""), ts).rowcount == 1
         path = g.get("path", "")
@@ -321,7 +367,9 @@ class Engine:
             self.where[app] = path; old = self.s.q("SELECT path FROM apps WHERE app=?", app)[0]["path"]
             if old != path and not os.path.exists(old or "") and os.path.exists(path): self.s.x("UPDATE apps SET path=? WHERE app=?", path, app)
         if new_app and not learning:
-            self.finding(ts, "new-app", "look", app, "", rem["remote"], f"{app} went online for the first time. {signer(path)[1]}" + (f" It is not the {self.known.base(app)} you already have: that one is somewhere else or comes from another developer." if self.known.base(app) != app else ""))
+            why = f"{app} went online for the first time. {signer(path)[1]}" + (f" It is not the {self.known.base(app)} you already have: that one is somewhere else or comes from another developer." if self.known.base(app) != app else "")
+            if self.routine("new-app", app, path): self.s.event("new-app", f"{app} went online for the first time", ts)
+            else: self.finding(ts, "new-app", "look", app, "", rem["remote"], why)
         born = ts if new_app else self.s.q("SELECT first FROM apps WHERE app=?", app)[0]["first"]
         settled = not learning and ts - born > APP_SETTLE
         first = False
@@ -338,7 +386,8 @@ class Engine:
                 where = f" in {rem['city'] or rem['cc']}" if rem["cc"] and not rem["near"] else ""
                 why = (f"{app} contacted {value}{where} for the first time" if kind == "company"
                        else f"{app} contacted a new country: {value} ({rem['org'] or rem['remote']})")
-                self.finding(ts, "first-" + kind, "look", app, value, rem["remote"], why)
+                if self.routine("first-" + kind, app, path): self.s.event("first-" + kind, why, ts)
+                else: self.finding(ts, "first-" + kind, "look", app, value, rem["remote"], why)
             elif kind == "company":
                 self.s.event("learn", f"{app} uses {value}", ts)
         return first
@@ -370,7 +419,7 @@ class Engine:
             new = [f for f in self.s.q("SELECT id, kind, level, app, why FROM findings WHERE notified=0 AND status='open' ORDER BY id") if f["id"] not in self.sending]
             for f in [f for f in new if f["level"] == "danger"][:3]:
                 out.append(dict(title={"remote": "Someone connected to this Mac", "startup": "An unsigned program will start by itself", "maker": "An app lost its developer signature", "protection": "A Mac protection was turned off", "blind": "Mac Watcher cannot see everything",
-                                       "door": "An unsigned program opened this Mac to others", "wifi": "Your Wi-Fi is less protected than before", "patch": "A malicious package is on this Mac", "keys": "An unknown program can read what you type"}.get(f["kind"]) or f"{f['app']} contacted known malware", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
+                                       "door": "An unsigned program opened this Mac to others", "wifi": "Your Wi-Fi is less protected than before", "patch": "A malicious package is on this Mac", "keys": "An unknown program can read what you type", "combo": "An unknown program does several unusual things", "way": "Someone may have opened a way into this Mac", "breach": "A site you use leaked passwords"}.get(f["kind"]) or f"{f['app']} contacted known malware", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
             for f in [f for f in new if f["kind"] == "wifi" and f["level"] != "danger"]:       # only useful while you are still on it
                 out.append(dict(title="This Wi-Fi is not safe", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
             for f in [f for f in new if f["kind"] == "sitelog"][:3]:       # waiting hours with this would be the silence it warns about

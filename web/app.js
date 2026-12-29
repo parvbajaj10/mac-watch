@@ -1,4 +1,5 @@
 import { Globe, flat, GREEN, RED, WHITE, vec } from "/globe.js";
+import { Tree } from "/tree.js";
 const $ = id => document.getElementById(id), el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
 const size = n => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + u[i]; };
 const names = new Intl.DisplayNames(["en"], { type: "region" }), country = c => c === "~near" ? "Near you" : names.of(c);
@@ -36,16 +37,16 @@ function show(items, spread = 1.9) {
 }
 const here = ["127.0.0.1", "localhost"].includes(location.hostname); let live;
 function listen() { live && live.close(); live = new EventSource("/api/live"); live.onmessage = heard; }
-const heard = e => { const m = JSON.parse(e.data); if (m.type === "flows" && !replay && !focus && !document.hidden) show(m.items); if (m.type === "finding") refresh(); };
+const heard = e => { const m = JSON.parse(e.data); if (m.type === "flows" && !replay && !focus && !document.hidden) { const f = only ? m.items.filter(x => x.app === only) : m.items; stage ? sparks(f) : show(f); } if (m.type === "finding") refresh(); };
 listen();
 // iOS drops the connection while the app is in the background, so pick it up again on return.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (live.readyState === 2 || !here) listen(); refresh(); } });
 
 // ---- one device at a time ----
-let focus = null, R = null;
+let focus = null, R = null, only = null, A = null, T = null, stage = false;      // only: the app that is open. stage: the tree stands where the globe was
 const count = n => n.toLocaleString("en-GB"), dayOf = t => new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 async function look(name) {      // null is this Mac
-  if (replay) stop(); focus = name; R = null; $("log").scrollTop = 0; places.clear(); globe.arcs = []; globe.sats = []; $("live").classList.toggle("device", !!name);
+  if (replay) stop(); focus = name; R = null; only = A = null; $("live").classList.remove("app"); if (name && stage) setStage(false); $("log").scrollTop = 0; places.clear(); globe.arcs = []; globe.sats = []; $("live").classList.toggle("device", !!name);
   $("name").textContent = name ? `Your ${name}` : "Mac Watcher"; say(name ? "Back to Mac" : "Replay the day"); $("open").textContent = name ? "Details" : "Open board";
   $("appsh").textContent = name ? "Busiest apps, today" : "Busiest apps, 15 minutes"; $("mode").classList.toggle("off", !!name); $("mode").textContent = name ? "Connecting" : "Live";
   await refresh(); if (name) await follow();
@@ -95,13 +96,15 @@ function addReport(name) {
 }
 // A tap on a device's light or its name opens that device. A drag still turns the globe.
 let press = null; $("globe").addEventListener("pointerdown", e => press = [e.clientX, e.clientY, e.timeStamp]);
-const touched = (x, y) => globe.crew.filter(d => d.v).map(d => { const [a, b] = globe.screen(d.v), w = d.box; return [w && x > w[0] - 6 && x < w[0] + w[1] + 6 && Math.abs(y - b) < 22 ? 0 : Math.hypot(a - x, b - y), d]; }).filter(h => h[0] < 34).sort((a, b) => a[0] - b[0])[0];
-$("globe").addEventListener("pointerup", e => { if (!press || e.timeStamp - press[2] > 600 || Math.hypot(e.clientX - press[0], e.clientY - press[1]) > 10) return; const h = touched(e.clientX, e.clientY); if (!h) return; const n = h[1].name === globe.crew[0].name ? null : h[1].name; if (n !== focus) look(n); });
+const touched = (x, y) => [...globe.crew, ...(focus ? [] : globe.sats.filter(s => s.shown).map(s => Object.assign(s, { app: true })))].filter(d => d.v).map(d => { const [a, b] = globe.screen(d.v), w = d.box; return [w && x > w[0] - 6 && x < w[0] + w[1] + 6 && Math.abs(y - b) < 22 ? 0 : Math.hypot(a - x, b - y), d]; }).filter(h => h[0] < 34).sort((a, b) => a[0] - b[0])[0];
+$("globe").addEventListener("pointerup", e => { if (!press || e.timeStamp - press[2] > 600 || Math.hypot(e.clientX - press[0], e.clientY - press[1]) > 10) return; const h = touched(e.clientX, e.clientY); if (!h) return; if (h[1].app) return openApp(h[1].name); const n = h[1].name === globe.crew[0].name ? null : h[1].name; if (n !== focus || only) look(n); });
 
 // ---- labels ----
 const pool = []; let boxes = [];
 const label = i => pool[i] || (pool[i] = $("labels").appendChild(el("div")));
+const counter = () => { if (S && !focus && !only) { const to = S.totals.o; shown = Math.abs(to - shown) < 500 ? to : shown + (to - shown) * .08; const t = size(shown); if ($("big").textContent !== t) $("big").textContent = t; } };
 globe.onframe = T => {
+  if (stage) return counter();      // the tree has its own labels
   boxes = []; let i = 0; const spots = [];
   const place = (v, cls, text, bold, dx, alpha) => { const [x, y] = globe.screen(v), w = (text.length + (bold || "").length) * 6.7 + 8; if (x < 0 || x > innerWidth) return false;
     const free = d => { const l = x + d, r = l + w; return l >= 4 && r <= innerWidth - 4 && !panels.some(p => l < p.right + 8 && p.left - 8 < r && y - 10 < p.bottom && p.top < y + 10) && !boxes.some(b => Math.abs(b[1] - y) < 15 && l < b[0] + b[2] && b[0] < r); };
@@ -110,7 +113,7 @@ globe.onframe = T => {
   const edge = v => Math.max(0, Math.min(1, globe.facing(v) / .22));
   const h = globe.rot(vec(globe.home.lat, globe.home.lon)); if (edge(h) > 0) place(h, "home", globe.home.label || "Home", "", 14, edge(h));
   for (const [k, d] of globe.crew.entries()) if (d.v) { const t = `Your ${d.name}`; d.box = place(d.v, (d.on ? "owner" : "owner off") + ((k ? d.name : null) === focus ? " here" : ""), "", t, d.v[0] < 0 ? -14 - (t.length + 1) * 7.4 : 16, 1) ? place.at : null; }
-  for (const s of globe.sats) if (s.v && s.shown) place(s.v, "app", phone.matches ? "" : s.note || (s.rate ? size(s.rate) : ""), s.name, 14, 1);
+  for (const s of globe.sats) if (s.v && s.shown) s.box = place(s.v, "app", phone.matches ? "" : s.note || (s.rate ? size(s.rate) : ""), s.name, 14, 1) ? place.at : null;
   const near = [...places.entries()].filter(([k, p]) => T - p.at < 45 || (places.delete(k), false)).map(e => e[1]).sort((a, b) => (b.color === RED) - (a.color === RED) || b.bytes - a.bytes);
   globe.places = near.slice(0, 60);
   let n = 0; for (const p of near) { const v = globe.rot(p.v), a = edge(v); if (a <= 0) continue; const [x, y] = globe.screen(v); spots.push([x, y, p]); if (n < (phone.matches ? 2 : 9) && place(v, "place", p.city ? p.city.split(" (")[0] : country(p.cc), "", 10, a * Math.min(1, (45 - (T - p.at)) / 6))) n++; }
@@ -118,39 +121,87 @@ globe.onframe = T => {
   const tip = $("tip"), hit = mouse && !globe.held && spots.map(s => [Math.hypot(s[0] - mouse[0], s[1] - mouse[1]), s[2]]).filter(s => s[0] < 16).sort((a, b) => a[0] - b[0])[0];
   if (hit) { const p = hit[1]; if (tip._p !== p) { tip._p = p; put(tip, el("b", "", [p.city, country(p.cc)].filter(Boolean).join(", ")), el("span", "", (p.looked ? `Looked up by your ${focus}: ${[...p.apps].slice(0, 4).join(", ")}.` : `${p.host || p.org}. Used by ${[...p.apps].slice(0, 4).join(", ")}.`) + (p.rtt ? ` Reply in ${Math.round(p.rtt)} ms.` : ""))); } tip.style.transform = `translate(${Math.min(mouse[0] + 14, innerWidth - 310)}px,${mouse[1] + 14}px)`; }
   else tip._p = null; tip.style.opacity = hit ? 1 : 0;
-  if (S && !focus) { const to = S.totals.o; shown = Math.abs(to - shown) < 500 ? to : shown + (to - shown) * .08; const t = size(shown); if ($("big").textContent !== t) $("big").textContent = t; }
+  counter();
   if (replay) step(T);
 };
-$("globe").addEventListener("pointermove", e => mouse = [e.clientX, e.clientY]); $("globe").addEventListener("pointerleave", () => mouse = null);
+$("globe").addEventListener("pointermove", e => { mouse = [e.clientX, e.clientY]; if (e.pointerType === "mouse") $("globe").classList.toggle("over", !!touched(e.clientX, e.clientY)); }); $("globe").addEventListener("pointerleave", () => mouse = null);
 
 // ---- replay ----
 // the button shows an icon, so its words are the tooltip and what VoiceOver reads
 function say(t) { $("replay").textContent = t; $("replay").title = t === "Back to Mac" ? "" : t; }
 async function start(at) {
+  if (stage) setStage(false);      // a replay is told on the globe
   let rows; try { rows = await get("/api/replay" + (at ? "?at=" + at : "")); } catch { if (!refresh.lost) { const m = $("mode"), bad = "Could not load it"; m.textContent = bad; m.classList.add("off"); setTimeout(() => { if (m.textContent === bad) { m.textContent = "Live"; m.classList.remove("off"); } }, 3000); } return; } if (!rows.length) return;
   const from = rows[0].t, to = at ? Math.min(at + 86400, Date.now() / 1000) : Date.now() / 1000, secs = Math.max(12, Math.min(60, (to - from) / 1440)); globe.arcs = []; places.clear();
   $("replay").classList.add("on"); replay = { rows, i: 0, from, to, t0: globe.now(), secs }; say("Stop replay"); $("mode").textContent = at ? dayOf(at) : "Replay"; $("mode").classList.add("off");
 }
 function stop() { replay = null; $("replay").classList.remove("on"); say("Replay the day"); $("mode").textContent = "Live"; $("mode").classList.remove("off"); tick(); }
 function step(T) { const r = replay, k = (T - r.t0) / r.secs, t = r.from + k * (r.to - r.from); $("clock").textContent = hm(Math.min(t, r.to)); const batch = []; while (r.i < r.rows.length && r.rows[r.i].t <= t) batch.push(r.rows[r.i++]); if (batch.length) show(batch.slice(0, 60), .8); if (k > 1.04) stop(); }
-$("replay").onclick = () => focus ? look(null) : replay ? stop() : start();
+$("replay").onclick = () => focus || only ? look(null) : replay ? stop() : start();
+
+// ---- one app, and the tree ----
+const COUNT = n => n === 1 ? "" : "s", ago = t => { const d = Math.round((Date.now() / 1000 - t) / 86400); return d < 1 ? "today" : d < 14 ? `${d} day${COUNT(d)} ago` : d < 60 ? `${Math.round(d / 7)} weeks ago` : `${Math.round(d / 30)} months ago`; };
+const maker = a => a.kind === "apple" ? "Part of macOS" : a.kind === "store" ? "From the App Store" : a.kind === "developer" ? "By " + a.signer.replace(/^It is signed by /, "").replace(/( \(\w+\))?\.$/, "") : a.kind === "unknown" ? "Developer could not be checked" : "No known developer";
+async function openApp(name) {
+  if (replay) stop(); focus = R = null; only = name; A = T = null; Object.assign(page, { days: 0, find: "", fresh: false, at: null }); $("log").scrollTop = 0; places.clear(); globe.arcs = []; globe.sats = []; $("tip").style.opacity = 0; $("live").classList.remove("device"); $("live").classList.add("app");
+  $("name").textContent = name; $("status").textContent = "Opening"; $("status").className = "dim"; say("Back to Mac"); $("open").textContent = "Details"; $("mode").textContent = "Live"; $("mode").classList.remove("off"); refresh.fresh = true; await openApp.draw(); refresh();
+}
+openApp.draw = async () => {
+  const name = only; let a, t; try { [a, t] = await Promise.all([get("/api/app?name=" + encodeURIComponent(name)), get("/api/tree?app=" + encodeURIComponent(name))]); } catch { if (only === name && !A) { $("status").textContent = "Nothing is recorded about it"; $("status").className = "warn"; } return; }
+  if (only !== name) return; A = a; T = t; const open = a.found.filter(f => f.status === "open"), bad = open.filter(f => f.level === "danger").length;
+  $("status").textContent = maker(a); $("status").className = ["apple", "store", "developer"].includes(a.kind) ? "ok" : "warn"; $("big").textContent = size(a.totals.o); $("bigsub").textContent = `sent by ${name} today`; $("bigsub2").textContent = `${size(a.totals.i)} received, ${t.n} site${COUNT(t.n)}` + (a.totals.d ? `, ${a.totals.d} blocked` : "");
+  const top = Math.max(1, ...a.where.map(w => w.o)); $("whereh").textContent = a.where.length ? "Where it went, today" : ""; put($("where"), ...a.where.map(w => bar(country(w.cc), size(w.o), w.o / top)));
+  $("card").classList.toggle("bad", !!bad); $("cardt").textContent = open.length ? `${open.length} to review` : "Nothing unusual"; $("cards").textContent = open.length ? "Open Details to see why" : a.about || `First seen here ${ago(a.first)}`; put($("using"));
+  const rows = [...a.may.map(m => [m.what, "allowed"]), ...(a.typing ? [["What you type", "can read"]] : []), ...(a.starts.length ? [["Starts by itself", "yes"]] : []), ...(a.ports ? [["Open to other devices", a.ports]] : [])]; $("appsh").textContent = rows.length ? "What it may do" : "No special permissions"; put($("apps"), ...rows.slice(0, 7).map(([x, y]) => { const d = el("div"); d.append(el("span", "", x), el("span", "", y)); return d; }));
+  feed([...t.sites].sort((x, y) => y.last - x.last).map(x => { const li = el("li", x.bad ? "danger" : x.new ? "look" : ""); li.append(el("time", "", hm(x.last)), x.site + (x.new ? ", new today" : "") + (x.tool ? ` (${x.tool})` : "")); return li; }));
+  const at = globe.now(); for (const k of [...places.keys()]) if (k[0] === "s") places.delete(k); t.sites.slice(0, 30).forEach((x, i) => x.lat != null && places.set("s" + i, { lat: x.lat, lon: x.lon, v: vec(x.lat, x.lon), bytes: x.o + x.i, apps: new Set([name]), host: x.site, city: x.place, cc: x.cc, org: x.org, color: x.bad ? RED : x.new ? WHITE : GREEN, at }));
+  globe.sats = [Object.assign(globe.sats[0] || { name }, { rate: 0 })]; chart({ ...a, marks: [] }); measure(); if (stage) grow(refresh.fresh); refresh.fresh = false;
+};
+const branches = new Tree($("tree"), {
+  open: n => n.kind === "app" ? openApp(n.app) : only ? (page.at = n.site ? { tool: n.tool, site: n.site } : null, board(true, "app")) : n.app ? openApp(n.app) : board(true, "apps"),
+  tip: (n, x, y) => { const t = $("tip"); if (!n || !n.x) { t.style.opacity = 0; return; } const s = n.x; put(t, el("b", "", s.site), el("span", "", [s.new ? "New today." : `First seen ${ago(s.first)}.`, s.others ? `${s.others} other app${COUNT(s.others)} use${s.others > 1 ? "" : "s"} it.` : "Only this app uses it.", s.bad ? "On a malware list!" : "On no malware list.", s.breach ? `It had a data breach in ${s.breach}.` : "", `${s.ip}, port ${s.port}` + (s.names > 1 ? `, ${s.names} names` : "") + "."].join(" "))); t.style.opacity = 1; t.style.transform = `translate(${Math.min(x + 16, innerWidth - 316, room().x + room().w - 300)}px,${Math.min(y + 16, innerHeight - 90)}px)`; }
+});
+// The free space between the panels: beside them on a wide screen, below them on an upright one.
+function room() {
+  const B = s => document.querySelector("#live " + s).getBoundingClientRect(), l = B(".tl"), r = B(".tr"), low = Math.min(B(".bl").top, B(".br").top); if (innerWidth > innerHeight) return { x: l.right + 46, w: r.left - l.right - 92, y: 40, h: low - 76 };
+  const y = Math.max(l.bottom, r.bottom) + 26; return { x: 44, w: innerWidth - 88, y, h: low - y - 26 };
+}
+const twig = (x, id, tool) => ({ id, name: x.site, size: size(x.o + x.i), n: x.o + x.i, meta: [x.org && x.org !== x.site ? x.org.replace(/,? (Inc|LLC|Ltd|PBC|Limited|GmbH|Corporation)\.?$/i, "") : "", (x.place || (x.cc ? country(x.cc) : "")).replace("Near you", "near you")].filter(Boolean).join(", ").replace(/^near/, "Near"), tone: x.bad ? "bad" : x.new ? "new" : Date.now() / 1000 - x.last > 1800 ? "old" : "", x, site: x.site, tool });
+async function grow(fresh) {
+  const name = only; if (!name) { let t; try { t = await get("/api/tree"); } catch { return; } if (only || !stage) return; T = t; } if (!T) return;
+  const where = room(), rows = Tree.rows(where), more = (id, n, extra = {}) => ({ id, name: `${n} more`, kind: "more", tone: "more", n: 0, ...extra }); let root;
+  if (name) {
+    const by = new Map(); for (const x of branches.keep(T.sites.map(x => ({ ...x, id: `${name}/${x.tool}/${x.site}` })))) { if (!by.has(x.tool)) by.set(x.tool, []); by.get(x.tool).push(x); }
+    const sum = l => l.reduce((s, x) => s + x.o + x.i, 0), held = g => branches.rank.get(`${name}/${g[0]}`) ?? 1e6, groups = [...by].sort((x, y) => fresh || held(x) === held(y) ? sum(y[1]) - sum(x[1]) : held(x) - held(y)), total = T.sites.length, share = l => groups.length < 2 ? rows - (total > rows ? 1 : 0) : Math.max(1, Math.floor((rows - groups.length) * Math.sqrt(l.length) / groups.reduce((s, [, g]) => s + Math.sqrt(g.length), 0)));
+    const leaves = (l, tool) => { const n = share(l), k = l.length <= n + 1 ? l : l.slice(0, n), rest = l.length - k.length; return [...k.map(x => twig(x, x.id, tool)), ...(rest ? [more(`${name}/${tool}/more`, rest)] : [])]; };
+    root = { id: name, name, size: `${size(T.o + T.i)} both ways`, kids: groups.length < 2 && !groups[0]?.[0] ? leaves(groups[0]?.[1] || [], "") : groups.slice(0, Math.floor(rows / 2)).map(([tool, l]) => ({ id: `${name}/${tool}`, name: tool || "Itself", size: size(sum(l)), n: sum(l), tool, tone: l.some(x => x.bad) ? "bad" : "", kids: leaves(l, tool) })) };
+  } else {
+    let each = 4; const apps = branches.keep(T.apps.map(a => ({ ...a, id: "mac/" + a.app }))), need = () => apps.reduce((s, a) => s + Math.min(each, a.sites.length) + (a.n > each && each > 1 ? 1 : 0), 0); while (each > 1 && need() > rows) each--;
+    root = { id: "mac", name: "This Mac", size: `${size(S.totals.o + S.totals.i)} both ways`, kids: apps.slice(0, rows).map(a => ({ id: a.id, name: a.app, app: a.app, kind: "app", size: size(a.o + a.i), n: a.o + a.i, tone: a.sites.some(x => x.bad) ? "bad" : "", kids: [...a.sites.slice(0, each).map(x => ({ ...twig(x, `${a.id}/${x.site}`), app: a.app })), ...(a.n > each && each > 1 ? [more(a.id + "/more", a.n - each, { app: a.app })] : [])] })) };
+  }
+  if (where.w < 700) { root.size = root.size.replace(" both ways", ""); const short = n => { if (n.x) n.meta = n.meta.split(", ")[0]; (n.kids || []).forEach(short); }; short(root); }
+  if (!root.kids.length) root.size = "Nothing sent today"; branches.draw(root, where, fresh);
+}
+function setStage(on) { stage = on; $("tree").hidden = !on; $("live").classList.toggle("treeon", on); globe.off = on; $("stage").classList.toggle("on", on); $("stage").textContent = $("stage").title = on ? "Show the globe" : "Show as a tree"; if (on) grow(true); else $("tip").style.opacity = 0; }
+$("stage").onclick = () => { if (replay) stop(); setStage(!stage); };
+const sparks = items => { for (const f of items) { const n = [...branches.N.values()].map(q => q.n).find(n => n.x && (only || n.app === f.app) && (f.host ? f.host === n.site || f.host.endsWith("." + n.site) : n.x.ip === f.ip)); if (n) { const bad = f.bad || f.denied > 0; if (f.out >= f.in || bad) branches.spark(n.id, true, bad); else branches.spark(n.id, false); } } };
 
 // ---- side panels ----
 const bar = (name, val, k, red) => { const d = el("div", "bar"), i = el("i", red ? "d" : ""); i.style.width = Math.max(2, k * 100) + "%"; d.append(el("span", "", name), el("span", "", val), i); return d; };
 async function refresh() {
   try { S = await get("/api/state"); } catch (e) { $("status").textContent = e.message === "401" ? "This browser was not recognised. Type mac-watch in Terminal to open the page" : here ? "Not running" : "Cannot reach your Mac. Is it awake, with Tailscale on here?"; $("status").className = "warn"; $("mode").textContent = "Offline"; $("mode").classList.add("off"); refresh.lost = true; globe.crew.forEach(d => d.on = false); return; }
-  refresh.edition ??= S.edition; if (S.edition !== refresh.edition && !focus && $("board").hidden && !$("why").open) return location.reload();      // Mac Watcher was updated while this page stayed open
+  refresh.edition ??= S.edition; if (S.edition !== refresh.edition && !focus && !only && $("board").hidden && !$("why").open) return location.reload();      // Mac Watcher was updated while this page stayed open
   if (refresh.lost) { refresh.lost = false; if (!replay && !focus) { $("mode").textContent = "Live"; $("mode").classList.remove("off"); } listen(); }
   const had = new Map(globe.crew.map(d => [d.name, d])); globe.crew = S.devices.map(d => Object.assign(had.get(d.name) || {}, d));
-  if (phone.matches) put($("who"), ...S.devices.map((d, i) => { const b = btn(d.name === "phone" ? "Phone" : d.name, () => { const n = i ? d.name : null; if (n !== focus) look(n); }, d.on ? "on" : ""); b.setAttribute("aria-pressed", (i ? d.name : null) === focus); return b; }));
+  if (phone.matches) put($("who"), ...S.devices.map((d, i) => { const b = btn(d.name === "phone" ? "Phone" : d.name, () => { const n = i ? d.name : null; if (n !== focus || only) look(n); }, d.on ? "on" : ""); b.setAttribute("aria-pressed", !only && (i ? d.name : null) === focus); return b; }));
   globe.home = S.home; const act = Object.fromEntries(S.active.map(a => [a.cc, a.bad ? -1 : .75])); if (JSON.stringify(act) !== refresh.act) { refresh.act = JSON.stringify(act); globe.tint(act); } if (!refresh.done) { refresh.done = 1; globe.lon = S.home.lon - 35; globe.lat = 12; globe.face(S.home); }
-  if (focus) return;
+  if (focus) return; if (only) return openApp.draw(); if (stage) grow();
   const learning = S.now < S.learn_until, left = Math.ceil((S.learn_until - S.now) / 3600);
   $("status").textContent = !S.live ? "No traffic data arriving" : S.health.length ? "Watching, but not everything" : learning ? `Watching. Learning what is normal for ${left} more h` : "Watching"; $("status").className = S.live && !S.health.length ? "ok" : "warn";
   $("bigsub").textContent = S.started > S.day ? `sent from this Mac since ${hm(S.started)}` : "sent from this Mac today";
   $("bigsub2").textContent = `${size(S.totals.i)} received, ${S.totals.r} addresses` + (S.snitch ? `, ${S.totals.d} blocked` : "");
   const top = Math.max(1, ...S.where.map(w => w.o)); put($("where"), ...S.where.filter(w => w.o + w.i + w.d > 0).slice(0, 7).map(w => bar(country(w.cc), size(w.o), w.o / top, w.d > 0 && !w.o)));
-  put($("apps"), ...S.recent.map(a => { const d = el("div"); d.append(el("span", "", a.app), el("span", "", size(a.o + a.i))); return d; }));
+  put($("apps"), ...S.recent.map(a => { const d = tip(btn("", () => openApp(a.app), "line"), `Open ${a.app}`); d.append(el("span", "", a.app), el("span", "", size(a.o + a.i))); return d; }));
   const old = new Map(globe.sats.map(s => [s.name, s])), want = S.recent.filter(a => a.o + a.i > 0).slice(0, phone.matches ? 2 : 5).map(a => a.app), keep = globe.sats.filter(s => want.includes(s.name)).map(s => s.name);
   globe.sats = [...keep, ...want.filter(n => !keep.includes(n))].map(n => { const a = S.recent.find(r => r.app === n), s = old.get(n) || { name: n }; s.rate = a.o + a.i; s.hot = a.d > 0; return s; });
   put($("using"), ...S.health.map(h => el("div", "", h + ".")), ...S.using.map(u => el("div", u.kind === "remote" ? "remote" : "", u.kind === "remote" ? `${u.detail} is connected through ${u.app}` : `${u.app} is using your ${u.kind}`)));
@@ -159,28 +210,28 @@ async function refresh() {
   $("cards").textContent = o.n ? phone.matches ? "Tap to see why" : "Open the board to see why" : learning ? "New contacts are being learned, malware is still flagged" : "No unusual contacts";
   if (phone.matches && !o.n && S.log[0]) $("cards").textContent = `${when(S.log[0].ts)}  ${S.log[0].text}`;
   feed(S.log.map(l => { const li = el("li", ["danger", "malware", "remote", "protection", "maker"].includes(l.kind) ? "danger" : l.kind === "sensor" ? "sensor" : l.kind === "learn" ? "" : "look"); li.append(el("time", "", hm(l.ts)), (new Date(l.ts * 1000).toDateString() === new Date().toDateString() ? "" : when(l.ts).split(/,? \d\d:/)[0].replace(/^y/, "Y") + ": ") + l.text); return li; }));
-  chart(); measure();
+  chart(S); measure();
 }
-function chart() {
+function chart(S) {
   const c = $("time"), r = Math.min(devicePixelRatio, 2), w = c.clientWidth, h = c.clientHeight; if (!w) return; c.width = w * r; c.height = h * r; const g = c.getContext("2d"); g.scale(r, r);
   const top = Math.max(1, ...S.bins.map(b => b.o)), bw = w / 144; g.fillStyle = "#1c2722"; g.fillRect(0, h - 15, w, 1); g.font = "10px ui-monospace,Menlo,monospace"; g.fillStyle = "#71827a"; for (let i = 3; i < 24; i += 3) { g.textAlign = "center"; g.fillText(String(i).padStart(2, "0") + ":00", i / 24 * w, h - 2); }
   for (const b of S.bins) { const k = Math.sqrt(b.o / top) * (h - 20); g.fillStyle = "#4fc684"; g.fillRect(b.b * bw + .5, h - 16 - k, Math.max(1.5, bw - 1), k); if (b.d) { g.fillStyle = "#ff6b61"; g.fillRect(b.b * bw + .5, h - 19 - k, Math.max(1.5, bw - 1), 3); } }
   for (const m of S.marks) { g.fillStyle = m.bad ? "#ff6b61" : "#fff"; g.beginPath(); g.arc((m.b + .5) * bw, 3, 2, 0, 7); g.fill(); }
   g.fillStyle = "#eaf3ee"; g.fillRect((S.now - S.day) / 86400 * w, 6, 1, h - 21);
 }
-const tick = () => { if (!replay) $("clock").textContent = hm(Date.now() / 1000, true); }; tick(); setInterval(tick, 1000); refresh(); setInterval(() => document.hidden || refresh(), 4000); addEventListener("resize", () => { globe.size(); if (S) chart(); measure(); });
+const tick = () => { if (!replay) $("clock").textContent = hm(Date.now() / 1000, true); }; tick(); setInterval(tick, 1000); refresh(); setInterval(() => document.hidden || refresh(), 4000); addEventListener("resize", () => { globe.size(); if (only ? A : S) chart(only ? { ...A, marks: [] } : S); measure(); if (stage) grow(); });
 
 // ---- full screen ----
-const full = async () => { try { await (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); } catch { $("full").textContent = "Press ⌃⌘F instead"; setTimeout(() => $("full").textContent = "Full screen", 4000); } };
+const full = async () => { try { await (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); } catch { const was = $("status").textContent; $("status").textContent = "Press ⌃⌘F for full screen"; setTimeout(() => $("status").textContent = was, 4000); } };
 $("full").onclick = full; if (!document.fullscreenEnabled || navigator.standalone || matchMedia("(display-mode: standalone)").matches) $("full").hidden = true;      // iPhone: Add to Home Screen is full screen already
- document.addEventListener("fullscreenchange", () => { $("full").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen"; wake(); });
+ document.addEventListener("fullscreenchange", () => { const on = !!document.fullscreenElement; $("full").textContent = $("full").title = on ? "Exit full screen" : "Full screen"; $("full").classList.toggle("on", on); wake(); });
 let idle; const wake = () => { $("live").classList.remove("idle"); clearTimeout(idle); if (document.fullscreenElement) idle = setTimeout(() => $("live").classList.add("idle"), 3500); }; for (const e of ["pointermove", "pointerdown", "keydown"]) addEventListener(e, wake);
-addEventListener("keydown", e => { if (e.target.tagName === "INPUT" || $("why").open || e.metaKey || e.ctrlKey || e.altKey) return; if (e.key === "f") full(); if (e.key === "r" && !$("live").hidden) $("replay").click(); if (e.key === "b") board($("board").hidden); });
+addEventListener("keydown", e => { if (e.target.tagName === "INPUT" || $("why").open || e.metaKey || e.ctrlKey || e.altKey) return; if (e.key === "f") full(); if (e.key === "r" && !$("live").hidden) $("replay").click(); if (e.key === "b") board($("board").hidden); if (e.key === "t" && !$("live").hidden && !focus) $("stage").click(); if (e.key === "Escape" && !$("live").hidden && (focus || only) && !document.fullscreenElement) look(null); });
 
 // ---- board ----
-let tab = "review"; const board = (on, t) => { $("board").hidden = !on; $("live").hidden = on; if (on) pane(t || tab); else globe.size(); };
-$("open").onclick = $("card").onclick = () => !focus ? board(true, "review") : R && !R.dns && !R.live.mode && ["setup", "trust"].includes(R.live.why) ? setup(focus) : board(true, "device"); $("back").onclick = () => board(false); document.querySelectorAll("nav button").forEach(b => b.onclick = () => pane(b.dataset.t));
-async function pane(t) { tab = t; document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.t === t)); $("board").classList.toggle("device", t === "device"); const P = $("pane"); try { const n = await views[t](); if (tab === t) put(P, ...n); } catch (e) { put(P, el("div", "empty", "Could not load this. Is Mac watch still running?")); } }
+let tab = "review"; const board = (on, t) => { $("board").hidden = !on; $("live").hidden = on; if (on) pane(t || tab); else { globe.size(); measure(); } };
+$("open").onclick = $("card").onclick = () => only ? board(true, "app") : !focus ? board(true, "review") : R && !R.dns && !R.live.mode && ["setup", "trust"].includes(R.live.why) ? setup(focus) : board(true, "device"); $("back").onclick = () => board(false); document.querySelectorAll("nav button").forEach(b => b.onclick = () => pane(b.dataset.t));
+async function pane(t) { tab = t; document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.t === t)); $("board").classList.toggle("device", t === "device" || t === "app"); const P = $("pane"); try { const same = P.dataset.t === t, n = await views[t](), key = d => `${(d.closest("[data-id]") || d).dataset.id || ""}|${d.firstChild.firstChild.textContent}`; if (tab !== t) return; const was = same ? new Map([...P.querySelectorAll("details")].map(d => [key(d), d.open])) : new Map(), y = scrollY; put(P, ...n); P.dataset.t = t; if (same) { P.querySelectorAll("details").forEach(d => { if (was.has(key(d))) d.open = was.get(key(d)); }); scrollTo(0, y); } } catch (e) { put(P, el("div", "empty", "Could not load this. Is Mac watch still running?")); } }
 const btn = (x, f, c) => { const b = el("button", c, x); b.onclick = f; return b; };
 async function explain(who) {
   const D = $("why"), B = $("whybody"), q = new URLSearchParams(who); let X; put(B, el("p", "", "Looking it up on this Mac...")); if (!D.open) D.showModal();
@@ -207,6 +258,8 @@ function away(W) {
   a.append(el("p", "", [W.remote.length ? `Connected remotely: ${list(W.remote)}.` : "No remote connection was seen.", W.sensors.length ? list(W.sensors) + "." : "No use of the camera, microphone or screen was seen.", W.found ? `${W.found} new ${W.found > 1 ? "things" : "thing"} to review.` : "Nothing unusual was found."].join(" ")));
   d.append(a); return d;
 }
+const ONCE = ["new-app", "first-company", "first-country", "tool", "breach"];      // these happen a single time, so there is nothing to hide until the next
+const page = { days: 0, find: "", fresh: false, at: null };      // what is chosen on the page of an app
 const views = {
   async device() {
     const D = await get(`/api/device?name=${encodeURIComponent(focus)}&report=1`), P = D.report, day = t => `${dayOf(t)}, ${hm(t)}`, m = D.live.mode, bad = x => x.bad ? " (known malware)" : "";
@@ -222,19 +275,45 @@ const views = {
     out.push(el("h3", "", "Earlier, from Apple's report")); if (P && P.at) out.push(el("p", "", `${day(P.start)} to ${day(P.end)}. Apple does not record amounts.`), ...P.apps.map(a => fold(a.app, `${count(a.hits)} contacts`, a.sites.map(x => [x.site + bad(x), `${count(x.hits)} times`, day(x.last)]))), ...(P.use.length ? [fold("Camera, location and more", `${P.use.length}`, P.use.map(u => [u.app, u.kind, `${u.n} time${u.n > 1 ? "s" : ""}`, day(u.last)]))] : []));
     out.push(btn(P && P.at ? "Replace the report" : "Add the last 7 days", () => addReport(focus))); return out;
   },
+  async app() {
+    const name = only, days = page.days, [a, all] = await Promise.all([get("/api/app?name=" + encodeURIComponent(name)), get(`/api/sites?app=${encodeURIComponent(name)}&days=${days}`)]), day = t => `${dayOf(t)}, ${hm(t)}`, today = a.day, out = [];
+    const head = el("div", "apphead"), h = el("div"), acts = el("div", "acts"); h.append(el("h2", "", name), el("p", ["apple", "store", "developer"].includes(a.kind) ? "ok" : "warn", maker(a)), el("p", "dim", [a.about, `First seen here ${ago(a.first)}`, a.path].filter(Boolean).join(". "))); head.append(h, acts); out.push(head);
+    if (here) { const go = (what, b) => async () => { let r; try { r = await fetch("/api/act", { method: "POST", headers: { "X-Mac-Watch": "1", "Content-Type": "application/json" }, body: JSON.stringify({ what, app: name }) }).then(r => r.json()); } catch { r = { error: "Mac Watcher did not reply." }; } if (r.error) { note.textContent = r.error; note.className = "warn"; } else if (what === "quit") { note.textContent = "Asked it to quit."; note.className = "ok"; } }, note = el("p", "dim");
+      if (a.there) acts.append(btn("Show in Finder", go("finder"))); if (a.starts.length) acts.append(btn("Login items", go("login"))); if (a.may.length) acts.append(btn("Privacy settings", go("privacy"))); if (a.ports) acts.append(btn("Sharing settings", go("sharing")));
+      if (a.urgent && a.kind !== "apple") { let sure = 0; const q = btn(`Quit ${name}`, () => { if (!sure) { sure = 1; q.textContent = "Quit now? Click again"; setTimeout(() => { sure = 0; q.textContent = `Quit ${name}`; }, 4000); } else go("quit")(); }, "stop"); acts.prepend(q); } h.append(note); }
+    const most = Math.max(1, ...a.days.map(d => d.o)), strip = el("div", "strip"); a.days.forEach(d => { const c = el("div"), b = el("i"); b.style.height = d.o ? Math.max(2, Math.sqrt(d.o / most) * 44) + "px" : "1px"; c.title = `${dayOf(d.at)}: ${size(d.o)} sent`; c.append(b, el("span", "", new Date(d.at * 1000).toLocaleDateString("en-GB", { weekday: "narrow" }))); strip.append(c); }); const week = el("div", "sent"); week.append(strip, el("p", "dim", "Sent per day, the last 14 days")); out.push(week);
+    const open = a.found.filter(f => f.status === "open"); if (open.length) { out.push(el("h3", "", "Needs a look"), ...open.map(f => { const d = el("div", `item ${f.level}`), x = el("div"), b = el("div", "acts"); x.append(el("b", "", f.why), el("p", "", when(f.ts))); b.append(btn("Open in Review", () => { look(null); board(true, "review"); })); d.append(x, b); return d; })); }
+    const barr = el("div", "pick"), find = el("input"); find.placeholder = "Find a site or address"; find.setAttribute("aria-label", "Find a site or address"); find.value = page.find;
+    for (const [n, t] of [[0, "Today"], [6, "7 days"], [29, "30 days"]]) { const b = btn(t, () => { page.days = n; pane("app"); }); b.setAttribute("aria-pressed", days === n); barr.append(b); } const fresh = btn("New today", () => { page.fresh = !page.fresh; draw(); }); fresh.setAttribute("aria-pressed", page.fresh); barr.append(fresh, find);
+    const box = el("div", "branches"), row = (t, meta, n, c) => { const s = el("summary", c); s.append(el("b", "", t), el("em", "", meta), el("span", "", n)); return s; }, leaf = (t, meta, n, c) => { const s = el("div", "twig " + (c || "")); s.append(el("b", "", t), el("em", "", meta), el("span", "", n)); return s; };
+    const spot = x => [x.org, (x.place || (x.cc ? country(x.cc) : "")).replace("Near you", "near you")].filter(Boolean).join(", ").replace(/^near/, "Near"), draw = () => {
+      fresh.setAttribute("aria-pressed", page.fresh); const q = page.find.toLowerCase(), hit = x => (!page.fresh || x.first >= today) && (!q || x.site.toLowerCase().includes(q) || x.org.toLowerCase().includes(q) || x.hosts.some(h => h.host.includes(q) || h.at.some(i => i.ip.includes(q)))), rows = all.filter(hit), by = new Map(); rows.forEach(x => { if (!by.has(x.tool)) by.set(x.tool, []); by.get(x.tool).push(x); });
+      const site = x => { const at = page.at && page.at.site === x.site && (page.at.tool || "") === x.tool, d = el("details", x.bad ? "bad" : x.first >= today ? "new" : ""); d.append(row(x.site, spot(x), size(x.o + x.i))); d.open = at || !!q; if (at) setTimeout(() => d.scrollIntoView({ block: "center" }));
+        d.append(leaf([x.first >= today ? "New today" : `First seen ${ago(x.first)}`, x.bad ? "on a malware list" : "on no malware list", `${size(x.o)} sent, ${size(x.i)} received`, `last at ${when(x.last)}`].join(", "), "", "", "say"));
+        x.hosts.forEach(h => { const k = h.at.slice(0, 12).map(i => leaf(`${i.ip}, port ${i.port}`, spot(i) + (i.d ? `, ${i.d} blocked` : ""), size(i.n))); if (x.hosts.length === 1 && h.host === x.site || !x.named) d.append(...k); else { const e = el("details", h.bad ? "bad" : ""); e.append(row(h.host, `${h.at.length} address${h.at.length > 1 ? "es" : ""}`, size(h.n)), ...k); d.append(e); } }); return d; };
+      const groups = [...by].sort((x, y) => y[1].reduce((s, z) => s + z.o + z.i, 0) - x[1].reduce((s, z) => s + z.o + z.i, 0)); put(box, ...(rows.length ? groups.length === 1 && !groups[0][0] ? groups[0][1].map(site) : groups.map(([t, l]) => { const d = el("details", "tool"); d.open = true; d.append(row(t || "Itself", t ? `run by ${name}, ${l.length} site${COUNT(l.length)}` : `${l.length} site${COUNT(l.length)}`, size(l.reduce((s, z) => s + z.o + z.i, 0))), ...l.map(site)); return d; }) : [el("p", "dim", all.length ? "Nothing matches." : "It sent nothing in this time.")])); page.at = null;
+    }; find.oninput = () => { page.find = find.value.trim(); draw(); }; out.push(el("h3", "", "Where it connects"), barr, box); draw();
+    const facts = [...a.may.map(m => m.since ? `${m.what}, since ${dayOf(m.since)}` : m.what), ...(a.typing ? ["Can read what you type"] : [])], chips = l => { const c = el("div", "chips flat"); c.append(...l.map(t => el("span", "", t))); return c; };
+    out.push(el("h3", "", "What it may do"), facts.length ? chips(facts) : el("p", "", "It has none of the permissions Mac Watcher follows, like camera, microphone or screen.")); if (a.starts.length) out.push(el("h3", "", "Starts by itself"), chips(a.starts)); if (a.ports) out.push(el("h3", "", "Lets other devices connect"), chips([a.ports === "changing" ? "On a port that changes" : `Port ${a.ports}`]));
+    const story = [...a.found.map(f => ({ ts: f.ts, text: f.why, bad: f.level === "danger" })), ...a.log.filter(l => !a.found.some(f => f.why === l.text))].sort((x, y) => y.ts - x.ts).slice(0, 30); out.push(el("h3", "", "Timeline")); if (story.length) { const u = el("ol", "story"); u.append(...story.map(x => { const li = el("li", x.bad ? "bad" : ""); li.append(el("time", "", when(x.ts)), el("span", "", x.text)); return li; })); out.push(u); } else out.push(el("p", "", "Nothing unusual has happened with this app.")); return out;
+  },
   async review() {
     const [F, W] = await Promise.all([get("/api/findings"), get("/api/away")]), top = W.map(away); if (!F.length) return [...top, el("div", "empty", S && S.now < S.learn_until ? `Still learning what is normal, until ${new Date(S.learn_until * 1000).toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })}. Known malware is flagged straight away.` : "Nothing unusual so far.")];
-    return [...top, ...F.map(f => { const d = el("div", `item ${f.level} ${f.status === "open" ? "" : "done"}`), a = el("div"), b = el("div", "acts"), mark = s => async e => { const b = e.target; try { await post("/api/finding", { id: f.id, status: s }); } catch { b.textContent = "Not saved. Is your Mac awake?"; return; } await refresh(); pane("review"); };
+    const card = f => { const d = el("div", `item ${f.level} ${f.status === "open" ? "" : "done"}`), a = el("div"), b = el("div", "acts"), mark = s => async e => { const b = e.target; try { await post("/api/finding", { id: f.id, status: s }); } catch { b.textContent = "Not saved. Is your Mac awake?"; return; } await refresh(); pane("review"); };
       a.append(el("b", "", f.why), el("p", "", [when(f.ts), f.host || f.ip, f.org, f.near ? "answers from near you" : [f.city, f.cc && country(f.cc)].filter(Boolean).join(", ")].filter(Boolean).join(" · ")));
-      if (f.status === "open") { if (f.signer) a.append(el("p", "", f.signer)); const D = el("details", "todo"), O = el("ol"); D.open = f.level === "danger"; D.append(el("summary", "", "What to do")); O.append(...f.todo.map(t => el("li", "", t))); D.append(O); a.append(D);
+      if (f.status === "open") { if (f.signer) a.append(el("p", "", f.signer)); const D = el("details", "todo"), O = el("ol"); D.open = f.level === "danger"; D.append(el("summary", "", "What to do")); O.append(...f.todo.map(t => el("li", "", t))); D.append(O, el("p", "dim", `Expected: ${f.expected[0].toLowerCase()}${f.expected.slice(1)}.${ONCE.includes(f.kind) ? "" : " Hide: put it away until it happens again."}`)); a.append(D);
         const more = [f.detail, !["permission", "startup"].includes(f.kind) && f.path].filter(Boolean).join("\n"); if (more) { const X = el("details", "todo"); X.open = f.level === "danger"; X.append(el("summary", "", "Details"), ...more.split("\n").map(t => el("p", "path", t))); a.append(X); } }
-      if (!["remote", "blind", "wifi", "sitelog"].includes(f.kind)) b.append(btn("Explain", () => explain({ finding: f.id })));
-      if (f.status === "open") b.append(tip(btn("Expected", mark("normal")), f.expected), ...(f.expected.startsWith("This one") ? [] : [tip(btn("Hide", mark("done")), "Put this away. You hear about it again if it happens again")])); else b.append(el("span", "dim", f.status === "over" ? (f.kind === "wifi" ? "You left this network" : f.kind === "patch" ? "Fixed" : f.kind === "backup" ? "Backed up" : "Working again") : f.status === "normal" ? "Expected" : "Hidden"), ...(f.status === "over" ? [] : [btn("Undo", mark("open"))])); d.append(a, b); return d; })];
+      if (!["remote", "blind", "wifi", "sitelog", "way", "repair", "breach"].includes(f.kind)) b.append(btn("Explain", () => explain({ finding: f.id })));
+      if (f.status === "open") b.append(tip(btn("Expected", mark("normal")), f.expected), ...(f.expected.startsWith("This one") || ONCE.includes(f.kind) ? [] : [tip(btn("Hide", mark("done")), "Put this away. You hear about it again if it happens again")])); else b.append(el("span", "dim", f.status === "over" ? (f.kind === "wifi" ? "You left this network" : f.kind === "patch" ? "Fixed" : f.kind === "backup" ? "Backed up" : "Working again") : f.status === "normal" ? "Expected" : f.status === "logged" ? "In the activity log" : f.status === "part" ? "Part of one card" : "Hidden"), ...(["over", "logged", "part"].includes(f.status) ? [] : [btn("Undo", mark("open"))])); d.dataset.id = f.id; d.append(a, b); return d; }, open = F.filter(f => f.status === "open"), rest = F.filter(f => f.status !== "open"), old = el("details", "past");
+    if (rest.length) { const s = el("summary"); s.append(el("b", "", "Dealt with"), el("span", "", `${rest.length}`)); old.append(s, ...rest.map(card)); }
+    return [...top, ...(open.length ? open.map(card) : [el("div", "empty", "Nothing needs you right now.")]), ...(rest.length ? [old] : [])];
   },
   async apps() {
     const A = await get("/api/apps"); if (!A.length) return [el("div", "empty", "No traffic recorded yet.")];
-    return [el("p", "", "Last 7 days, most data sent first. Open an app to see who it talks to."), ...A.map(a => { const d = el("details"), s = el("summary"), t = el("table"); const N = el("b", "", a.app); if (a.about) N.append(el("small", "", a.about)); s.append(N, el("span", "", size(a.o) + " sent"), el("span", "", size(a.i) + " received"));
-      a.places.forEach(p => { const r = t.insertRow(); [p.org || "Unknown owner", p.near ? "Near you" : p.cc ? country(p.cc) : "Unknown", size(p.o) + " sent"].forEach(x => r.insertCell().textContent = x); const c = r.insertCell(); if (p.org) c.append(btn("Explain", () => explain({ app: a.app, org: p.org }))); }); d.append(s, t); return d; })];
+    const bar = el("div", "pick"), find = el("input"), day = new Date().setHours(0, 0, 0, 0) / 1000, fresh = btn("New today", () => { fresh.setAttribute("aria-pressed", fresh.ariaPressed !== "true"); sift(); }), none = el("p", "dim", "Nothing matches."); find.placeholder = "Find an app or a company"; find.setAttribute("aria-label", "Find an app or a company"); fresh.setAttribute("aria-pressed", "false"); bar.append(fresh, find); none.hidden = true;
+    const sift = () => { const q = find.value.trim().toLowerCase(); let n = 0; list.forEach((d, i) => { const a = A[i]; d.hidden = !((fresh.ariaPressed !== "true" || a.first >= day) && (!q || a.app.toLowerCase().includes(q) || a.places.some(p => (p.org || "").toLowerCase().includes(q)))); n += !d.hidden; }); none.hidden = n > 0; }; find.oninput = sift;
+    const list = A.map(a => { const d = el("details"), s = el("summary"), t = el("table"); const N = el("b", "", a.app); if (a.about) N.append(el("small", "", a.about)); s.append(N, el("span", "", size(a.o) + " sent"), el("span", "", size(a.i) + " received"));
+      a.places.forEach(p => { const r = t.insertRow(); [p.org || "Unknown owner", p.near ? "Near you" : p.cc ? country(p.cc) : "Unknown", size(p.o) + " sent"].forEach(x => r.insertCell().textContent = x); const c = r.insertCell(); if (p.org) c.append(btn("Explain", () => explain({ app: a.app, org: p.org }))); }); const more = el("div", "acts"); more.append(btn("Everything about it", async () => { openApp(a.app); board(true, "app"); })); d.append(s, t, more); return d; }); return [el("p", "", "Last 7 days, most data sent first. Open an app to see who it talks to."), bar, none, ...list];
   },
   async access() {
     const A = await get("/api/access"), out = [], day = t => new Date(t * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -245,6 +324,8 @@ const views = {
     out.push(el("h3", "", "Ways into this Mac"), A.doors.length ? item(A.doors.join(", ") + (A.doors.length > 1 ? " are open" : " is open"), `Any device on the same network can try to connect${A.firewall === false ? ", and the macOS firewall is off" : ""}. Turn off what you do not use in System Settings, General, Sharing.`, A.firewall === false ? "danger" : "") : el("p", "", "None of the usual remote access services is open, like Screen Sharing or SSH." + (A.openers.length ? ` ${A.openers.length === 1 ? "One other program accepts" : A.openers.length + " other programs accept"} connections, listed below.` : "")));
     if (A.openers.length) out.push(fold("Programs that accept connections", `${A.openers.length}`, A.openers.map(o => [o.app, o.ports === "changing" ? "changing port" : `port ${o.ports}`])), el("p", "dim", "You are told when a new one appears."));
     if (A.typing.length) out.push(fold("Programs that can read what you type", `${A.typing.length}`, A.typing.map(x => [x]))), out.push(el("p", "dim", "Shortcut and remote control apps need this. You are told when a new one starts."));
+    if (A.keys && A.keys.length) out.push(fold("Keys that may log in over SSH", `${A.keys.length}`, A.keys.map(k => [k.name, k.since ? `since ${day(k.since)}` : "there from the start"]))), out.push(el("p", "dim", (A.ssh ? "SSH is on." : "SSH is off, so they cannot be used right now.") + " You are told at once when a new one appears."));
+    const X = A.breaches; if (X) { out.push(el("h3", "", "Data breaches at sites you use"), el("p", X.stale ? "warn" : "", !X.at ? "The list has not arrived yet." : `${count(X.n)} known breaches compared with ${count(X.sites)} sites your Mac, phone and iPad contacted. The list is from ${when(X.at)}.` + (X.error ? " The last update failed and is tried again every hour." : ""))); if (X.found.length) out.push(fold("Breached at some point", `${X.found.length}`, X.found.map(b => [b.title, b.secret ? "passwords leaked" : "no passwords", b.when]))); out.push(el("p", "dim", "From the public list of Have I Been Pwned. The comparison happens on this Mac. A site on the list only matters if you have an account there.")); }
     out.push(el("h3", "", "This Mac's own protection"), ...[...(A.backup ? [A.backup] : []), ...A.protections].map(p => item(p.name, p.text, p.ok === false ? "danger" : "")));
     if (A.incoming.length) { const w = el("details"), s = el("summary"), t = el("table"); s.append(el("b", "", "Devices that connected to this Mac"), el("span", "", `${A.incoming.length}`)); A.incoming.forEach(i => { const r = t.insertRow(); [i.host || i.ip, i.app, `${i.n} time${i.n > 1 ? "s" : ""}`, day(i.last)].forEach(x => r.insertCell().textContent = x); }); w.append(s, t); out.push(w); }
     const R = A.recent; out.push(el("h3", "", "Used in the last 7 days")); if (R.length) { const w = el("details"), t = el("table"); w.open = true; const s = el("summary"); s.append(el("b", "", "App"), el("span", "", "Last used")); R.forEach(u => { const r = t.insertRow(); [u.kind === "remote" ? `${u.detail} through ${u.app}` : u.app, u.kind === "remote" ? "remote control" : u.kind, `${u.n} time${u.n > 1 ? "s" : ""}`, day(u.last)].forEach(x => r.insertCell().textContent = x); }); w.append(s, t); out.push(w); } else out.push(el("p", "", "Nothing recorded yet. This fills up from now on."));
@@ -314,7 +395,7 @@ const views = {
   },
   async block() {
     const L = await get("/api/lists"), out = [el("p", "", `Every address this Mac contacts is compared with these lists on this Mac: ${L.checked} addresses checked, ${L.hits} matched. Mac watch flags matches. Little Snitch does the blocking once you add the same lists there, and it keeps them updated by itself.`)];
-    L.feeds.forEach(f => { const d = el("div", "item"), a = el("div"); a.append(el("b", "", f.name), el("p", "", `${f.what}${f.sure ? "" : ", for review only, never blocked"}. ${f.entries} entries` + (f.updated ? `, updated ${when(f.updated)}` : "") + (f.error ? `. Last update failed: ${f.error}` : ""))); d.append(a); out.push(d); });
+    L.feeds.forEach(f => { const d = el("div", "item"), a = el("div"); a.append(el("b", "", f.name), el("p", "", `${f.what}${f.sure ? "" : ", for review only, never blocked"}. ${f.entries} entries` + (f.own ? `, last updated by its maker ${when(f.own)}` : f.updated ? `, fetched ${when(f.updated)}` : "") + (f.stale ? ". Its maker has stopped adding to it, so it hardly protects any more" : "") + (f.error ? `. Last update failed: ${f.error}` : ""))); d.append(a); out.push(d); });
     out.push(el("h3", "", "Block automatically in Little Snitch")); out.push(el("p", "", "In Little Snitch, add a new blocklist and paste each address. You only do this once."));
     for (const u of ["https://www.spamhaus.org/drop/drop.txt", "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt", "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts-online.txt"]) { const d = el("div", "item"), a = el("div"); a.append(el("code", "", u)); const b = btn("Copy", async () => { await navigator.clipboard.writeText(u); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1500); }); d.append(a, b); out.push(d); }
     return out;

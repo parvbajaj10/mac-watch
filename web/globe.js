@@ -96,7 +96,8 @@ export class Globe {
     const Q = []; for (let i = 0; i <= 40; i++) { const a = i / 40 * 2 * Math.PI; Q.push(a, 0, a, 1); } this.cone = this.buffer(new Float32Array(Q));
     this.ai = this.buffer(null); this.ri = this.buffer(null); this.max = 420; this.aData = new Float32Array(this.max * 14); this.rData = new Float32Array(600 * 11);
     this.input(); new ResizeObserver(() => this.size()).observe(canvas); this.size(); this.zoom = this.zoomTo = this.rest = this.resting();
-    this.onframe = () => {}; const loop = n => { this.draw(n); requestAnimationFrame(loop); }; requestAnimationFrame(loop);
+    this.onframe = () => {}; // 60 pictures a second look the same as 120 here and need half the power. In a window you are not using, 30 are enough.
+    let last = 0; const loop = n => { requestAnimationFrame(loop); if (n - last < (document.hasFocus() || this.tight ? 15 : 31)) return; last = n; this.draw(n); }; requestAnimationFrame(loop);
   }
   // The size the globe opens at. On a wide screen it stays clear of the panels; upright screens and phones have their own fit.
   resting() { return this.tight || this.w <= this.h ? 1 : .7; }
@@ -158,6 +159,7 @@ export class Globe {
   }
   ripple(p, color, at = this.now(), r = .05) { if (this.rings.length < 380) this.rings.push({ a: vec(p.lat, p.lon), color, t: at, life: 1.3, r }); }
   draw(ms) {
+    if (this.off) { this.prev = ms; return this.onframe(this.now()); }      // the tree is shown: rest
     if (!this.w || !this.h || this.gl.isContextLost()) { this.prev = ms; return; }      // board is open, or the graphics chip was reset
     const g = this.gl, T = this.now(), dt = Math.min((ms - (this.prev || ms)) / 1000, .1); this.prev = ms; if (dt) { this.frames.push(dt); if (this.frames.length > 240) this.frames.shift(); }
     if (!this.held) {

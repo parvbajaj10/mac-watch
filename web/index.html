@@ -11,6 +11,7 @@
 <main id="live" aria-label="Live view">
   <canvas id="globe" aria-label="Globe showing where this Mac is sending data"></canvas>
   <div id="labels" aria-hidden="true"></div>
+  <div id="tree" hidden></div>
   <section class="tl">
     <h1 id="name">Mac Watcher</h1><p id="status" class="ok">Starting</p>
     <div id="big">0</div><p id="bigsub">sent from this Mac today</p><p id="bigsub2" class="dim"></p>
@@ -23,7 +24,7 @@
   </section>
   <section class="bl"><ol id="log"></ol></section>
   <section class="br">
-    <div id="who" role="group" aria-label="Device"></div><div class="btns"><button id="replay" class="primary" title="Replay the day">Replay the day</button><button id="full">Full screen</button><button id="open">Open board</button></div>
+    <div id="who" role="group" aria-label="Device"></div><div class="btns"><button id="replay" class="primary" title="Replay the day">Replay the day</button><button id="stage" class="ic" title="Show as a tree">Show as a tree</button><button id="full" class="ic" title="Full screen">Full screen</button><button id="open">Open board</button></div>
     <canvas id="time" aria-label="Data sent through today"></canvas>
     <p class="legend"><i class="g"></i>allowed <i class="w"></i>first contact <i class="r"></i>blocked or known malware</p>
   </section>
