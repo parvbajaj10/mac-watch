@@ -40,7 +40,7 @@ def midnight():
 def todo(f):
     app = f["app"]
     if f["kind"] == "malware-phone" and (app == "App not known" or app.endswith(", probably")):
-        return ["Close the apps and tabs you have open on that device. Which of them it was is not certain, because this was seen on its way through your Mac.", "Installed something new lately? Delete it.", "If you typed a password there, change it from another device."]
+        return ["Close the apps and tabs you have open on that device. Which of them it was is not certain, because only the site was seen, not the app.", "Installed something new lately? Delete it.", "If you typed a password there, change it from another device."]
     if f["kind"] == "malware-phone":
         return [f"Close {app} on that device. If it is a browser, close the tab and do not open anything it downloaded.", f"Not an app you know? Delete it from that device.", "If you typed a password there, change it from another device."]
     if f["kind"] == "patch" and f["level"] == "danger":
@@ -201,6 +201,8 @@ def search(s, q):
         FROM flows f JOIN remotes r USING(remote) WHERE (r.org LIKE ? ESCAPE '\' OR r.ip LIKE ? ESCAPE '\') AND NOT EXISTS(SELECT 1 FROM hosts h WHERE h.app=f.app AND h.remote=f.remote) GROUP BY f.app, r.org ORDER BY last DESC LIMIT 30""", like, like)
     away = s.q(r"""SELECT f.app, COALESCE(NULLIF(f.host,''), f.remote) site, COALESCE(r.org,'') org, COALESCE(r.cc,'') cc, MAX(f.last) last, f.device, 0 bad FROM phone_flow f LEFT JOIN remotes r USING(remote)
         WHERE f.host LIKE ? ESCAPE '\' OR f.app LIKE ? ESCAPE '\' OR r.org LIKE ? ESCAPE '\' GROUP BY f.device, f.app, 2 ORDER BY last DESC LIMIT 30""", like, like, like)
+    asked = s.q(r"""SELECT '' app, host site, '' org, '' cc, MAX(last) last, device, 0 bad FROM phone_dns WHERE host LIKE ? ESCAPE '\' GROUP BY device, host ORDER BY last DESC LIMIT 30""", like)
+    seen = {(r["device"], r["site"]) for r in away}; away += [dict(r, app="Looked up") for r in asked if (r["device"], r["site"]) not in seen]      # by name only, so the app is not known
     return sorted(mac + more + away, key=lambda r: -r["last"])[:80]
 
 
@@ -248,7 +250,7 @@ def api(e, path, qs):
         d = (qs.get("name") or [""])[0]
         if d not in names(e): return None
         after = (qs.get("after") or [""])[0]
-        return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None)
+        return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None, now=int(time.time()), dns=e.lookups.view(d, bool(qs.get("report"))) if getattr(e, "lookups", None) else None)
     if path == "/api/away":
         return e.away.view()
     if path == "/api/days":

@@ -15,6 +15,7 @@ from .watch import Watch
 from .server import Hub, phone_path, secret, serve, ticket
 from .store import Store
 from .wifi import Wifi
+from .lookups import Lookups
 
 
 def main():
@@ -45,7 +46,7 @@ def main():
     store, feeds, hub = Store(), Feeds(), Hub()
     feeds.refresh(fetch=False)
     e = Engine(store, Geo(), feeds, hub.publish, live=a.command == "run")      # an import must not end what the running copy is recording
-    e.access = Access(e); e.guard = Guard(e); e.away = Away(e); e.devices = Devices(e); e.live = Live(e); e.wifi = Wifi(e); e.knock = addons.Knock(e); e.updates = Updates(e); e.extra = Watch(e)
+    e.access = Access(e); e.guard = Guard(e); e.away = Away(e); e.devices = Devices(e); e.live = Live(e); e.lookups = Lookups(e); e.wifi = Wifi(e); e.knock = addons.Knock(e); e.updates = Updates(e); e.extra = Watch(e)
     if a.command == "import":
         return load(e, a.file)
     srv = serve(e, hub, a.port)
@@ -60,7 +61,7 @@ def main():
             try: feeds.refresh(); e.recheck(); store.prune()
             except Exception as x: print("upkeep:", x, file=sys.stderr)
             if stop.wait(1800): return
-    jobs = dict(upkeep=upkeep, access=lambda: e.access.run(stop), knock=lambda: e.knock.run(stop), updates=lambda: e.updates.run(stop), places=lambda: e.extra.run(stop), santa=lambda: addons.programs(e.program, stop), nettop=lambda: sources.nettop(e.nettop_sample, stop),
+    jobs = dict(upkeep=upkeep, access=lambda: e.access.run(stop), knock=lambda: e.knock.run(stop), updates=lambda: e.updates.run(stop), lookups=lambda: e.lookups.run(stop), places=lambda: e.extra.run(stop), santa=lambda: addons.programs(e.program, stop), nettop=lambda: sources.nettop(e.nettop_sample, stop),
                 sensors=lambda: sources.sensors(e.sensor, stop), micro=lambda: sources.micro_snitch(e.device, stop), snitch=snitch,
                 location=lambda: sources.location(e.follow, stop, os.path.join(DATA, "location.json")), check=lambda: e.check.run(stop))
     for name, job in jobs.items():

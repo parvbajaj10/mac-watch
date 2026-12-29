@@ -1,7 +1,7 @@
 import struct, socket, time, types
-import csv, gzip, ipaddress, itertools, json, os, random, sys, threading, unittest, urllib.error, urllib.request
+import csv, datetime, gzip, ipaddress, itertools, json, os, random, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V
+from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V
 from macwatch.apps import Known, about, app_name, real_path, signer, team
 from macwatch.engine import Engine, LEARN, regular
 from macwatch.feeds import Feeds, parse, parse_hosts
@@ -1196,6 +1196,73 @@ class Quiet(unittest.TestCase):
     def test_moved_place_is_not_a_first_contact(self):
         e, clock = engine(1_800_000_000); e.s.set("learn_until", 0); e.sample([row("Slack", "8.8.8.8")], clock[0] - 9 * 86400, live=False); e.s.x("UPDATE remotes SET cc='FR', org='Old Name', city='Paris'"); e.s.x("DELETE FROM findings"); e.s.x("DELETE FROM seen"); e.moved(GEO)
         self.assertEqual(e.s.q("SELECT cc FROM remotes")[0]["cc"], "US"); e.sample([row("Slack", "8.8.8.8")]); self.assertFalse(e.s.q("SELECT 1 FROM findings WHERE kind LIKE 'first%'"))
+
+
+class SiteLog(unittest.TestCase):
+    """What NextDNS wrote down for the iPhone and iPad."""
+    T = 1_800_000_000
+    def make(self, rows, conf=("abc123", "k" * 40), total=7):
+        e, clock = engine(self.T); self.asked = []; self.rows = rows
+        def ask(c, path, **q):
+            self.asked.append((path, q))
+            if isinstance(self.rows, Exception): raise self.rows
+            if "analytics" in path: return dict(data=[dict(id="A", queries=total), dict(id="B", queries=1)])
+            got = [r for r in self.rows if r["timestamp"] == "nonsense" or K.moment(r["timestamp"]) >= q["from"]]; i = int(q.get("cursor", 0)); return dict(data=got[i:i + 2], meta=dict(pagination=dict(cursor=str(i + 2) if i + 2 < len(got) else None)))
+        e.lookups = K.Lookups(e, ask, lambda: conf); return e, clock, e.lookups
+    def at(self, ago, host, dev="iPhone"):
+        return dict(timestamp=datetime.datetime.fromtimestamp(self.T - ago, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.250Z"), domain=host, device=dict(id="x" + dev, name=dev), status="default")
+
+    def test_counts_each_lookup_once(self):
+        rows = [self.at(5, "Slack.com."), self.at(9, "a.slack.com"), self.at(20, "slack.com"), self.at(30, "github.com", "My iPad"), self.at(31, "x.com", "Setup-test"), self.at(32, "1.0.0.127.in-addr.arpa"), self.at(33, "bad name<b>"), self.at(34, "printer.local"), dict(self.at(35, "nobody.com"), device=None)]
+        e, c, L = self.make(rows); L.tick(); q = lambda: [(r["device"], r["host"], r["n"]) for r in e.s.q("SELECT * FROM phone_dns ORDER BY 1,3")]
+        want = [("iPad", "github.com", 1), ("phone", "a.slack.com", 1), ("phone", "slack.com", 2)]; self.assertEqual(q(), want); n = len(self.asked); L.tick(); self.assertEqual(len(self.asked), n)      # not due yet
+        c[0] += 121; self.rows = [self.at(-100, "slack.com"), self.at(8, "late.example.com")] + rows; L.tick(); self.assertEqual(q(), [want[0], want[1], ("phone", "late.example.com", 1), ("phone", "slack.com", 3)])      # one that came late is still counted, the others not again
+        c[0] += 5; e.lookups = L2 = K.Lookups(e, L.ask, L.config); L2.tick(); self.assertEqual(q()[-1], ("phone", "slack.com", 3))      # nor after a restart
+        v = L.view("phone"); self.assertEqual((v["sites"], v["n"], v["top"][0]["site"], v["used"], v["why"]), (2, 5, "slack.com", 8 * 7, "")); self.assertEqual(L.view("Mac"), None)
+
+    def test_not_set_up(self):
+        e, c, L = self.make([self.at(5, "slack.com")], conf=None); L.tick(); self.assertEqual((self.asked, L.view("phone")), ([], None))
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, ".env"); self.assertIsNone(K.config(p))
+            for text, want in (("NEXTDNS_PROFILE=abc123\nNEXTDNS_API_KEY=" + "a" * 40, ("abc123", "a" * 40)), ("# x\n", None), ("NEXTDNS_PROFILE=../x\nNEXTDNS_API_KEY=" + "a" * 40, None), ("NEXTDNS_PROFILE=abc123\nNEXTDNS_API_KEY=a b", None)):
+                with open(p, "w") as f: f.write(text)
+                self.assertEqual(K.config(p), want)
+
+    def test_malware_is_told_once_and_also_later(self):
+        e, c, L = self.make([self.at(5, "bad.example.org"), self.at(6, "fine.example.com")]); e.s.x("INSERT INTO phone_flow VALUES('phone',1,'Game','1.1.1.1','bad.example.org',1,1,1,1)"); L.tick()
+        F = lambda: [(f["level"], f["app"], f["value"]) for f in e.s.q("SELECT * FROM findings WHERE kind='malware-phone' ORDER BY id")]; self.assertEqual(F(), [("danger", "Game, probably", "phone|bad.example.org")]); self.assertTrue(L.view("phone")["bad"]); self.assertEqual([r["bad"] for r in L.view("phone")["recent"]], [True, False])
+        self.assertIn("looked up bad.example.org", e.s.q("SELECT why FROM findings")[0]["why"]); e.feeds.hosts["fine.example.com"] = dict(name="HostList", what="Malware site"); c[0] += 3601; self.rows = []; L.tick()
+        self.assertEqual(F()[1:], [("danger", "App not known", "phone|fine.example.com")]); c[0] += 3601; L.tick(); self.assertEqual(len(F()), 2)
+
+    def test_trouble_never_loses_anything(self):
+        e, c, L = self.make(urllib.error.URLError("no network")); L.tick(); self.assertEqual(L.why, "offline"); good = [self.at(5, "slack.com")]
+        self.rows = urllib.error.HTTPError("u", 429, "slow down", {}, None); c[0] += 121; L.tick(); self.assertEqual(L.why, "busy"); n = len(self.asked); c[0] += 200; L.tick(); self.assertEqual(len(self.asked), n)      # waits when told to
+        self.rows = urllib.error.HTTPError("u", 403, "no", {}, None); c[0] += 200; L.tick(); self.assertEqual(L.why, "key"); self.rows = good; c[0] += 901; L.tick(); self.assertEqual((L.why, L.view("phone")["n"]), ("", 1))
+        self.rows = [dict(timestamp="nonsense", domain="x.com", device=dict(name="iPhone"))]; c[0] += 121; L.tick(); self.assertEqual(L.why, "offline"); self.assertEqual(L.view("phone")["n"], 1)
+
+    def test_days_and_groups(self):
+        e, c, L = self.make([self.at(5, "a.apple.com"), self.at(6, "b.icloud.com"), self.at(7, "x.co.uk"), self.at(8, "a.x.co.uk"), self.at(86400, "slack.com"), self.at(8 * 86400, "old.com")]); L.tick(); v = L.view("phone", True)
+        self.assertEqual([(g["site"], g["n"]) for g in v["days"][0]["groups"]], [("Apple services", 2), ("x.co.uk", 2)]); self.assertEqual(len(v["days"]), 2); self.assertEqual(v["sites"], 2); self.assertEqual(e.s.q("SELECT 1 FROM phone_dns WHERE host='old.com'"), [])
+        self.assertEqual([(r["site"], r["app"], r["device"]) for r in V.search(e.s, "slack")], [("slack.com", "Looked up", "phone")]); e.s.x("UPDATE phone_dns SET last=1"); e.s.prune(); self.assertEqual(e.s.q("SELECT * FROM phone_dns"), []); self.assertIsNone(L.view("phone"))
+
+    def test_month_total_outlives_the_week(self):
+        e, c, L = self.make([self.at(5, "slack.com")]); day = K.midnight(self.T); first = datetime.datetime.fromtimestamp(day).replace(day=1).timestamp(); L.tick(); e.s.set("nx_days", {str(int(first)): 1000, str(int(first) - 86400): 5000, str(day): 10})
+        self.assertEqual(L.view("phone")["used"], 1010)
+
+    def test_places_only_from_what_is_known(self):
+        e, c, L = self.make([self.at(5, "one.example.com"), self.at(6, "two.example.com")]); e.sample([dict(row("Chrome", "8.8.8.8"), host="one.example.com")]); L.tick(); self.assertEqual([p["apps"] for p in L.view("phone")["places"]], [["example.com"]])
+        e.live = LV.Live(e); e.live.asked["phone"] = time.time(); c[0] += 11; self.rows = [self.at(-9, "one.example.com")]; L.tick(); (n, _, d, items), = e.live.new; self.assertEqual((d, len(items), items[0]["host"], items[0]["looked"]), ("phone", 1, "one.example.com", 1))
+
+    def test_the_key_stays_with_nextdns(self):
+        import http.server
+        got = []
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(s): got.append(s.path); s.send_response(302); s.send_header("Location", "/elsewhere"); s.end_headers()
+            def log_message(*a): pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try: self.assertRaises(urllib.error.HTTPError, urllib.request.build_opener(K.NoRedirect).open, urllib.request.Request(f"http://127.0.0.1:{srv.server_port}/a", headers={"X-Api-Key": "k"}))
+        finally: srv.shutdown(); srv.server_close()
+        self.assertEqual(got, ["/a"])
 
 
 class Door(unittest.TestCase):

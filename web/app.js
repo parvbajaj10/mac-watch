@@ -28,10 +28,10 @@ function show(items, spread = 1.9) {
       if (f.out > 0) globe.link(sat, true, { color, delay: d(), width: .8 + Math.min(.8, Math.log10(f.out + 1) / 8) }); if (f.in > 0) globe.link(sat, false, { color, delay: d(), width: .8, bright: .45 }); continue; }
     if (f.lat == null) continue;
     const key = f.lat.toFixed(1) + "," + f.lon.toFixed(1), p = places.get(key) || { lat: f.lat, lon: f.lon, v: vec(f.lat, f.lon), bytes: 0, apps: new Set() };
-    Object.assign(p, { city: f.city, cc: f.cc, org: f.org, host: f.host || p.host, rtt: f.rtt, color, at: T }); p.bytes += f.out + f.in; p.apps.add(f.app); places.set(key, p);
+    Object.assign(p, { city: f.city, cc: f.cc, org: f.org, host: f.host || p.host, rtt: f.rtt, color, at: T }); p.bytes += f.out + f.in; p.looked = !!f.looked; p.apps.add(f.looked ? f.host : f.app); places.set(key, p);
     const n = b => b > 0 ? Math.min(phone.matches ? 1 : 3, 1 + Math.floor(Math.log10(b) / 3)) : 0, w = b => .8 + Math.min(1, Math.log10(b + 1) / 8);
     const go = (a, b, k, by, bright) => { for (let i = 0; i < k; i++) globe.streak(a, b, { color, delay: (i + Math.random()) / k * spread, width: w(by) * (f.first || bad ? 1.35 : 1), life: 2.2 + Math.random() * .7, bright }); };
-    go(globe.home, f, Math.max(n(f.out), f.denied || f.first ? 1 : 0), f.out, 1); go(f, globe.home, f.denied ? 0 : n(f.in), f.in, .5);
+    go(globe.home, f, Math.max(n(f.out), f.denied || f.first || f.looked ? 1 : 0), f.out, 1); go(f, globe.home, f.denied ? 0 : n(f.in), f.in, .5);
   }
 }
 const here = ["127.0.0.1", "localhost"].includes(location.hostname); let live;
@@ -58,18 +58,23 @@ async function follow() {
 }
 setInterval(follow, 2000);
 const WHY = { setup: ["Set it up once", "Plug it into this Mac to start"], trust: ["Tap Trust on it", "Unlock it and allow this Mac"], locked: ["Unlock it", "It was restarted and is still locked"], away: ["Not on this Wi-Fi", "Join the Mac's Wi-Fi or plug it in"], wait: ["Connecting", "Unlock it if this takes long"] };
+const LOG_WHY = { key: "NextDNS refused the key", busy: "NextDNS is busy, trying again soon", offline: "Cannot reach NextDNS right now" }, sure = a => a.replace(/, probably$/, ""), at = t => new Date(t * 1000).toDateString() === new Date().toDateString() ? hm(t) : `${dayOf(t)}, ${hm(t)}`;
 function drawDevice() {
-  const m = R.live.mode, places_ = m === "cable" || m === "mac", why = WHY[R.live.why] || WHY.wait; $("mode").textContent = m ? "Live" : R.live.why === "wait" ? "Connecting" : "Not live"; $("mode").classList.toggle("off", !m);
-  $("status").textContent = m === "cable" ? "Live by cable" : m === "mac" ? "Live through this Mac" : m ? "Live over Wi-Fi" : why[0]; $("status").className = m ? "ok" : "dim"; put($("using"), ...(S.open.bad ? [el("div", "remote", `${S.open.bad} urgent ${S.open.bad > 1 ? "findings" : "finding"} on your Mac`)] : []), ...(m === "mac" ? [el("div", "", `Your ${focus} uses this Mac for its internet. When you are done, set Exit Node to None in Tailscale on it.`)] : []), ...(S.health.length ? [el("div", "", "On your Mac, Mac Watcher cannot see everything right now.")] : [])); $("card").classList.toggle("bad", !!R.bad);
-  $("big").textContent = size(R.o); $("bigsub").textContent = `sent from your ${focus} today, while open here`; $("bigsub2").textContent = `${size(R.i)} received` + (R.sites ? `, ${count(R.sites)} sites` : "");
-  $("whereh").textContent = R.where.length ? "Where it went, today" : ""; const top = Math.max(1, ...R.where.map(w => w.o)); put($("where"), ...R.where.map(w => bar(country(w.cc), size(w.o), w.o / top)));
-  put($("apps"), ...R.apps.slice(0, 6).map(a => { const d = el("div"); d.append(el("span", "", a.app), el("span", "", size(a.o + a.i))); return d; }));
-  $("cardt").textContent = R.bad ? `${R.bad} known malware ${R.bad > 1 ? "sites" : "site"}` : places_ ? "No known malware sites" : m ? "Apps and amounts only" : why[0];
-  $("cards").textContent = R.bad ? "Tap to see which app" : places_ ? "Checked as it happens" : m ? "Plug it in to see places live" : why[1];
-  feed(R.recent.map(r => { const li = el("li", "look"); li.append(el("time", "", hm(r.t)), `${r.app}: ${r.site}`); return li; }));
-  const old = new Map(globe.sats.map(s => [s.name, s])), busy = R.busy.length ? R.busy.map(b => [b.app, b.n]) : R.apps.map(a => [a.app, 0]); globe.sats = busy.slice(0, phone.matches ? 2 : 5).map(([n, v]) => Object.assign(old.get(n) || { name: n }, { rate: v }));
-  const T = globe.now(); if (!places_) R.places.forEach((p, i) => places.set("r" + i, { lat: p.lat, lon: p.lon, v: vec(p.lat, p.lon), bytes: p.bytes, apps: new Set(p.apps), city: p.city, cc: p.cc, org: p.org, color: p.bad ? RED : GREEN, at: T }));      // seen by cable in the last week
-  else for (const k of [...places.keys()]) if (k[0] === "r") places.delete(k);
+  const m = R.live.mode, places_ = m === "cable" || m === "mac", why = WHY[R.live.why] || WHY.wait, D = R.dns, alone = D && !m, bad = Math.max(R.bad, D ? D.bad : 0);      // alone: only the site log, which needs no connection to the device
+  $("mode").textContent = m || alone && !D.why ? "Live" : alone ? "Not live" : R.live.why === "wait" ? "Connecting" : "Not live"; $("mode").classList.toggle("off", !(m || alone && !D.why));
+  $("status").textContent = m === "cable" ? "Live by cable" : m === "mac" ? "Live through this Mac" : m ? "Live over Wi-Fi" : alone ? LOG_WHY[D.why] || "Site log on, day and night" : why[0]; $("status").className = m || alone && !D.why ? "ok" : alone ? "warn" : "dim"; put($("using"), ...(S.open.bad ? [el("div", "remote", `${S.open.bad} urgent ${S.open.bad > 1 ? "findings" : "finding"} on your Mac`)] : []), ...(m === "mac" ? [el("div", "", `Your ${focus} uses this Mac for its internet. When you are done, set Exit Node to None in Tailscale on it.`)] : []), ...(S.health.length ? [el("div", "", "On your Mac, Mac Watcher cannot see everything right now.")] : [])); $("card").classList.toggle("bad", !!bad);
+  if (alone) { $("big").textContent = count(D.sites); $("bigsub").textContent = `${D.sites === 1 ? "site" : "sites"} your ${focus} looked up today`; $("bigsub2").textContent = `${count(D.n)} lookups` + (D.last ? `, the last at ${at(D.last)}` : ""); }
+  else { $("big").textContent = size(R.o); $("bigsub").textContent = `sent from your ${focus} today, while open here`; $("bigsub2").textContent = `${size(R.i)} received` + (R.sites ? `, ${count(R.sites)} sites` : D ? `, ${count(D.sites)} sites looked up` : ""); }
+  const tops = D && !R.where.length || alone; $("whereh").textContent = tops ? D.top.length ? "Most looked up, today" : "" : R.where.length ? "Where it went, today" : "";
+  const list = tops ? D.top.map(x => [x.site, count(x.n), x.n, x.bad]) : R.where.map(w => [country(w.cc), size(w.o), w.o]), top = Math.max(1, ...list.map(x => x[2])); put($("where"), ...list.map(x => bar(x[0], x[1], x[2] / top, x[3])));
+  $("appsh").textContent = alone ? D.apps.length ? "Lookups by app, a guess" : "" : "Busiest apps, today";
+  put($("apps"), ...(alone ? D.apps.map(a => [sure(a.app), count(a.n)]) : R.apps.slice(0, 6).map(a => [a.app, size(a.o + a.i)])).map(([a, n]) => { const d = el("div"); d.append(el("span", "", a), el("span", "", n)); return d; }));
+  $("cardt").textContent = bad ? `${bad} known malware ${bad > 1 ? "sites" : "site"}` : places_ || D ? "No known malware sites" : m ? "Apps and amounts only" : why[0];
+  $("cards").textContent = bad ? "Tap to see which" : places_ ? "Checked as it happens" : alone ? "Checked against malware lists" : D ? "Amounts live, sites from its site log" : m ? "Plug it in to see places live" : why[1];
+  feed((D && !places_ ? D.recent : R.recent).map(r => { const li = el("li", r.bad ? "danger" : "look"); li.append(el("time", "", hm(r.t)), (r.app ? `${r.app}: ` : "") + r.site); return li; }));
+  const old = new Map(globe.sats.map(s => [s.name, s])), busy = alone ? D.apps.map(a => [sure(a.app), 0]) : R.busy.length ? R.busy.map(b => [b.app, b.n]) : R.apps.map(a => [a.app, 0]); globe.sats = busy.slice(0, phone.matches ? 2 : 5).map(([n, v]) => Object.assign(old.get(n) || { name: n }, { rate: v }));
+  const T = globe.now(); for (const k of [...places.keys()]) if (k[0] === "r") places.delete(k);
+  if (!places_) (D && D.places.length ? D.places : R.places).forEach((p, i) => places.set("r" + i, { lat: p.lat, lon: p.lon, v: vec(p.lat, p.lon), bytes: p.bytes || p.n, looked: !p.bytes, apps: new Set(p.apps), city: p.city, cc: p.cc, org: p.org, color: p.bad ? RED : GREEN, at: T }));      // the last week
   measure();
 }
 function dialog(title, text, steps, ...acts) { const D = $("why"), ol = el("ol"), row = el("div", "acts"); steps.forEach(t => ol.append(el("li", "", t))); row.append(...acts.filter(a => a.tagName === "BUTTON"), btn("Close", () => D.close())); put($("whybody"), el("h2", "", title), el("p", "", text), ol, ...acts.filter(a => a.tagName !== "BUTTON"), row); if (!D.open) D.showModal(); }
@@ -111,7 +116,7 @@ globe.onframe = T => {
   let n = 0; for (const p of near) { const v = globe.rot(p.v), a = edge(v); if (a <= 0) continue; const [x, y] = globe.screen(v); spots.push([x, y, p]); if (n < (phone.matches ? 2 : 9) && place(v, "place", p.city ? p.city.split(" (")[0] : country(p.cc), "", 10, a * Math.min(1, (45 - (T - p.at)) / 6))) n++; }
   while (i < pool.length) pool[i++].style.opacity = 0;
   const tip = $("tip"), hit = mouse && !globe.held && spots.map(s => [Math.hypot(s[0] - mouse[0], s[1] - mouse[1]), s[2]]).filter(s => s[0] < 16).sort((a, b) => a[0] - b[0])[0];
-  if (hit) { const p = hit[1]; if (tip._p !== p) { tip._p = p; put(tip, el("b", "", [p.city, country(p.cc)].filter(Boolean).join(", ")), el("span", "", `${p.host || p.org}. Used by ${[...p.apps].slice(0, 4).join(", ")}.` + (p.rtt ? ` Reply in ${Math.round(p.rtt)} ms.` : ""))); } tip.style.transform = `translate(${Math.min(mouse[0] + 14, innerWidth - 310)}px,${mouse[1] + 14}px)`; }
+  if (hit) { const p = hit[1]; if (tip._p !== p) { tip._p = p; put(tip, el("b", "", [p.city, country(p.cc)].filter(Boolean).join(", ")), el("span", "", (p.looked ? `Looked up by your ${focus}: ${[...p.apps].slice(0, 4).join(", ")}.` : `${p.host || p.org}. Used by ${[...p.apps].slice(0, 4).join(", ")}.`) + (p.rtt ? ` Reply in ${Math.round(p.rtt)} ms.` : ""))); } tip.style.transform = `translate(${Math.min(mouse[0] + 14, innerWidth - 310)}px,${mouse[1] + 14}px)`; }
   else tip._p = null; tip.style.opacity = hit ? 1 : 0;
   if (S && !focus) { const to = S.totals.o; shown = Math.abs(to - shown) < 500 ? to : shown + (to - shown) * .08; const t = size(shown); if ($("big").textContent !== t) $("big").textContent = t; }
   if (replay) step(T);
@@ -206,9 +211,14 @@ const views = {
   async device() {
     const D = await get(`/api/device?name=${encodeURIComponent(focus)}&report=1`), P = D.report, day = t => `${dayOf(t)}, ${hm(t)}`, m = D.live.mode, bad = x => x.bad ? " (known malware)" : "";
     const fold = (n, c, rows) => { const d = el("details"), s = el("summary"), t = el("table"); s.append(el("b", "", n), el("span", "", c)); rows.forEach(r => { const x = t.insertRow(); r.forEach(v => x.insertCell().textContent = v); }); d.append(s, t); return d; };
-    const out = [el("h2", "", `Your ${focus}`), el("p", "", `Recorded only while you have this view open. By cable you see apps, places and amounts. Over Wi-Fi, iOS shares only apps and amounts` + (m === "mac" ? `. Through this Mac you see sites, places and amounts, and app names are guesses.` : m === "wifi" && D.placed ? `, so the places on the globe are from the cable, last on ${day(D.placed)}.` : "."))];
+    const N = D.dns, times = n => `${count(n)} time${n === 1 ? "" : "s"}`; const out = [el("h2", "", `Your ${focus}`), el("p", "", (N ? "Sites are recorded day and night, on Wi-Fi and on mobile data. Apps with amounts are recorded" : "Recorded") + ` only while you have this view open. By cable you see apps, places and amounts. Over Wi-Fi, iOS shares only apps and amounts` + (m === "mac" ? `. Through this Mac you see sites, places and amounts, and app names are guesses.` : m === "wifi" && D.placed ? `, so the places on the globe are from the cable, last on ${day(D.placed)}.` : "."))];
     const how = el("div", "acts"); if (!m) how.append(btn("How to connect it", () => setup(focus))); if (m !== "mac") how.append(btn("Watch it away from home", () => anywhere(focus))); if (how.firstChild) out.push(how);
-    out.push(el("h3", "", "Apps today"), ...(D.apps.length ? D.apps.map(a => fold(a.app, `${size(a.o)} sent, ${size(a.i)} received`, a.sites.length ? a.sites.map(x => [x.site + bad(x), x.org && x.org !== x.site ? x.org : "", x.cc ? country(x.cc) : "", size(x.o + x.i), hm(x.last)]) : [["Plug it in to see where this app connects."]])) : [el("p", "", "Nothing recorded yet.")]));
+    if (N) {
+      const line = (x, t) => [x.site + bad(x), x.app ? sure(x.app) + "?" : "", times(x.n), t(x.last)];
+      out.push(el("h3", "", "Sites it looked up"), el("p", N.why || N.daily * 30 > N.free ? "warn" : "", (N.why ? LOG_WHY[N.why] + ". " : "") + `${count(N.used)} of ${count(N.free)} free lookups used this month, all devices together` + (N.daily ? `, about ${count(N.daily)} a day.` : ".") + (N.used > N.free ? " The log pauses until next month. The internet on your devices is not affected." : "") + " App names are guesses."));
+      N.days.forEach((d, i) => { const n = d.groups.reduce((a, g) => a + g.n, 0), title = i || dayOf(d.day) !== dayOf(D.now) ? dayOf(d.day) : "Today"; if (title === "Today") out.push(...d.groups.map(g => fold(g.site + bad(g), times(g.n), g.hosts.map(h => line(h, hm))))); else out.push(fold(title, `${count(d.groups.length)}${d.groups.length >= 80 ? " or more" : ""} sites, ${times(n)}`, d.groups.map(g => line({ ...g, app: "" }, hm)))); });
+    }
+    out.push(el("h3", "", N ? "Apps with amounts, today" : "Apps today"), ...(D.apps.length ? D.apps.map(a => fold(a.app, `${size(a.o)} sent, ${size(a.i)} received`, a.sites.length ? a.sites.map(x => [x.site + bad(x), x.org && x.org !== x.site ? x.org : "", x.cc ? country(x.cc) : "", size(x.o + x.i), hm(x.last)]) : [["Plug it in to see where this app connects."]])) : [el("p", "", "Nothing recorded yet.")]));
     out.push(el("h3", "", "Earlier, from Apple's report")); if (P && P.at) out.push(el("p", "", `${day(P.start)} to ${day(P.end)}. Apple does not record amounts.`), ...P.apps.map(a => fold(a.app, `${count(a.hits)} contacts`, a.sites.map(x => [x.site + bad(x), `${count(x.hits)} times`, day(x.last)]))), ...(P.use.length ? [fold("Camera, location and more", `${P.use.length}`, P.use.map(u => [u.app, u.kind, `${u.n} time${u.n > 1 ? "s" : ""}`, day(u.last)]))] : []));
     out.push(btn(P && P.at ? "Replace the report" : "Add the last 7 days", () => addReport(focus))); return out;
   },

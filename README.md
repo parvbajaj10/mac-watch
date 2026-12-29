@@ -57,6 +57,18 @@ It watches and tells; it does not block. It sees who an app talks to, not what i
 - A beam from an app to home is traffic served from near you. Its exact server location is not known, so no landing point is invented.
 - A country turns red if a blocked or malware address there was contacted in the last 30 minutes.
 
+## Site log for iPhone and iPad
+Optional. Shows which sites your iPhone and iPad looked up, on Wi-Fi and on mobile data, also for the hours when this Mac was off. No app to install, no Apple developer fee, and nothing passes through this Mac.
+
+It uses [NextDNS](https://nextdns.io), a DNS service with a free plan. NextDNS writes down each lookup, Mac Watcher collects the list and checks it against the malware lists. You see sites and times only: no amounts, and app names are guesses. NextDNS sees the names of the sites those devices visit, so decide whether you are fine with that.
+
+1. Make a NextDNS account. Under Settings, choose how long it keeps logs and turn on Cache Boost and CNAME Flattening, which save lookups. To only watch, turn off the blocklists under Security and Privacy.
+2. Create a file `.env` in this folder with `NEXTDNS_PROFILE=` and your profile's ID, and `NEXTDNS_API_KEY=` and the key from your NextDNS account page, each on its own line. Then run `chmod 600 .env`. Git ignores the file. You can leave the key out and keep it in the Keychain instead: `security add-generic-password -U -s mac-watch-nextdns -a nextdns -w`.
+3. Make one profile per device at [apple.nextdns.io](https://apple.nextdns.io) and install it on that device. The device name must contain `iPhone` or `iPad`. Under More options, exclude Apple's own sites: `apple.com, icloud.com, aaplimg.com, apple-dns.net, mzstatic.com, cdn-apple.com, icloud-content.com, apple-cloudkit.com, apple.news`. In a short test they were about a third of all lookups and say little.
+4. If you open Mac Watcher on the phone through Tailscale, add a rewrite in NextDNS under Settings: your Mac's full Tailscale name, pointing to its Tailscale address. Without it the phone asks NextDNS for that name and the page no longer opens.
+
+The free plan covers 300,000 lookups a month. Details shows how many you used. Past the limit only the log pauses; the internet on your devices keeps working.
+
 ## How places are worked out
 1. The address is looked up in an offline copy of DB-IP Lite.
 2. The reply time is checked against the speed of light in fibre. If a "San Francisco" server answers in 13 ms, it is not in San Francisco, and it is shown as near you.
@@ -110,6 +122,7 @@ Each of your Tailscale devices is a light on the outer ring. Grey and still mean
 
 - It records only while that view is open, and stops 30 seconds after.
 - Optional: Details can add the last 7 days from Apple's App Privacy Report, a file you export by hand.
+- Optional: a site log that works day and night, away from home too, without a cable. See [Site log](#site-log-for-iphone-and-ipad).
 
 ## It checks itself
 
