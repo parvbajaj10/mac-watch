@@ -373,7 +373,9 @@ class Engine:
                                        "door": "An unsigned program opened this Mac to others", "wifi": "Your Wi-Fi is less protected than before", "patch": "A malicious package is on this Mac", "keys": "An unknown program can read what you type"}.get(f["kind"]) or f"{f['app']} contacted known malware", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
             for f in [f for f in new if f["kind"] == "wifi" and f["level"] != "danger"]:       # only useful while you are still on it
                 out.append(dict(title="This Wi-Fi is not safe", body=f["why"] + ". Click to see what to do.", urgent=True)); ids.append(f["id"])
-            rest = [f for f in new if f["level"] != "danger" and f["kind"] != "wifi"]
+            for f in [f for f in new if f["kind"] == "sitelog"][:3]:       # waiting hours with this would be the silence it warns about
+                out.append(dict(title="Phone and iPad site log", body=f["why"] + ". Click to see what to do.", urgent=False)); ids.append(f["id"])
+            rest = [f for f in new if f["level"] != "danger" and f["kind"] not in ("wifi", "sitelog")]
             if rest and t - self.s.get("calm_at", 0) > 4 * 3600:
                 calm = [f["id"] for f in rest]; out.append(dict(title=f"{len(rest)} new thing{'s' if len(rest) > 1 else ''} to review", body=rest[-1]["why"], urgent=False))
             held = set(ids + calm); self.sending |= held

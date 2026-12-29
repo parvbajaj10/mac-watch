@@ -1206,6 +1206,7 @@ class SiteLog(unittest.TestCase):
         def ask(c, path, **q):
             self.asked.append((path, q))
             if isinstance(self.rows, Exception): raise self.rows
+            if path == "/settings/logs": return dict(data=dict(enabled=True, drop=dict(domain=False), retention=604800))
             if "analytics" in path: return dict(data=[dict(id="A", queries=total), dict(id="B", queries=1)])
             got = [r for r in self.rows if r["timestamp"] == "nonsense" or K.moment(r["timestamp"]) >= q["from"]]; i = int(q.get("cursor", 0)); return dict(data=got[i:i + 2], meta=dict(pagination=dict(cursor=str(i + 2) if i + 2 < len(got) else None)))
         e.lookups = K.Lookups(e, ask, lambda: conf); return e, clock, e.lookups
@@ -1238,7 +1239,7 @@ class SiteLog(unittest.TestCase):
         e, c, L = self.make(urllib.error.URLError("no network")); L.tick(); self.assertEqual(L.why, "offline"); good = [self.at(5, "slack.com")]
         self.rows = urllib.error.HTTPError("u", 429, "slow down", {}, None); c[0] += 121; L.tick(); self.assertEqual(L.why, "busy"); n = len(self.asked); c[0] += 200; L.tick(); self.assertEqual(len(self.asked), n)      # waits when told to
         self.rows = urllib.error.HTTPError("u", 403, "no", {}, None); c[0] += 200; L.tick(); self.assertEqual(L.why, "key"); self.rows = good; c[0] += 901; L.tick(); self.assertEqual((L.why, L.view("phone")["n"]), ("", 1))
-        self.rows = [dict(timestamp="nonsense", domain="x.com", device=dict(name="iPhone"))]; c[0] += 121; L.tick(); self.assertEqual(L.why, "offline"); self.assertEqual(L.view("phone")["n"], 1)
+        self.rows = [dict(timestamp="nonsense", domain="x.com", device=dict(name="iPhone"))]; c[0] += 121; L.tick(); self.assertEqual(L.why, "odd"); self.assertEqual(L.view("phone")["n"], 1)
 
     def test_days_and_groups(self):
         e, c, L = self.make([self.at(5, "a.apple.com"), self.at(6, "b.icloud.com"), self.at(7, "x.co.uk"), self.at(8, "a.x.co.uk"), self.at(86400, "slack.com"), self.at(8 * 86400, "old.com")]); L.tick(); v = L.view("phone", True)
@@ -1252,6 +1253,63 @@ class SiteLog(unittest.TestCase):
     def test_places_only_from_what_is_known(self):
         e, c, L = self.make([self.at(5, "one.example.com"), self.at(6, "two.example.com")]); e.sample([dict(row("Chrome", "8.8.8.8"), host="one.example.com")]); L.tick(); self.assertEqual([p["apps"] for p in L.view("phone")["places"]], [["example.com"]])
         e.live = LV.Live(e); e.live.asked["phone"] = time.time(); c[0] += 11; self.rows = [self.at(-9, "one.example.com")]; L.tick(); (n, _, d, items), = e.live.new; self.assertEqual((d, len(items), items[0]["host"], items[0]["looked"]), ("phone", 1, "one.example.com", 1))
+
+    # ---- nothing may fail silently ----
+    def grown(self, **k):
+        """A site log that works: both devices, settings and counts in order."""
+        e, c, L = self.make([self.at(5, "slack.com"), self.at(6, "github.com", "iPad")]); self.sett = dict(enabled=True, drop=dict(domain=False), retention=604800); self.rew = []; old = L.ask
+        L.ask = lambda conf, path, **q: dict(data=self.rew) if path == "/rewrites" else dict(data=self.sett) if path == "/settings/logs" else old(conf, path, **q)
+        L.me = lambda: ["100.64.0.9"]; L.online = lambda: True; L.tick(); self.assertEqual(L.trouble, []); return e, c, L
+    def bad(self, e): return [(f["value"], f["status"]) for f in e.s.q("SELECT value, status FROM findings WHERE kind='sitelog' ORDER BY id")]
+    def pass_(self, c, L, secs, step=121):
+        end = c[0] + secs
+        while c[0] < end: c[0] += step; self.rows = [self.at(self.T - c[0] + 3, "slack.com"), self.at(self.T - c[0] + 4, "github.com", "iPad")] if isinstance(self.rows, list) and self.keep else self.rows; L.tick()
+    keep = True
+
+    def test_quota(self):
+        e, c, L = self.grown(); day = K.midnight(self.T); left = 17      # 15 January in this test
+        def used(n): e.s.set("nx_days", {str(day - i * 86400): n // 10 for i in range(10)}); L.count = lambda conf: None
+        used(200_000); L.warn(); self.assertEqual(L.trouble, []); used(250_000); L.warn(); self.assertEqual([p[:2] for p in L.trouble], [("Free lookups, soon", False)]); self.assertIn("250,000 of 300,000", L.trouble[0][3]); self.assertEqual(L.view("phone")["stopped"], "")
+        L.warn(); self.assertEqual(self.bad(e), [("Free lookups, soon", "open")]); used(299_000); self.keep = False; self.rows = []; self.pass_(c, L, 4 * 3600, 600); self.assertEqual([p[0] for p in L.trouble], ["Free lookups"]); v = L.view("phone"); self.assertTrue(v["stopped"]); self.assertIn("until 1 February", v["trouble"][0])
+        self.assertEqual(self.bad(e), [("Free lookups, soon", "over"), ("Free lookups", "open")]); e.s.set("nx_days", {}); L.warn(); self.assertEqual(self.bad(e)[1], ("Free lookups", "over")); used(900_000); L.warn(); self.assertEqual(L.trouble, [])      # a paid plan has no limit
+
+    def test_key_profile_and_file(self):
+        e, c, L = self.grown(); no = lambda code: urllib.error.HTTPError("u", code, "no", {}, None); self.rows = no(403); c[0] += 121; L.tick(); self.assertEqual((L.why, L.trouble), ("key", [])); c[0] += 901; L.tick(); self.assertEqual([p[2] for p in L.trouble], ["NextDNS refused the key"])
+        self.rows = [self.at(self.T - c[0], "slack.com")]; c[0] += 901; L.tick(); self.assertEqual(self.bad(e), [("Key", "over")]); self.rows = no(404); c[0] += 121; L.tick(); c[0] += 901; L.tick(); self.assertEqual([p[2] for p in L.trouble], ["The NextDNS profile is gone"]); self.assertEqual(self.bad(e), [("Key", "open")])
+        self.rows = []; c[0] += 901; L.tick(); keep, L.config = L.config, lambda: None; c[0] += 121; L.tick(); self.assertEqual(L.trouble, []); c[0] += 121; L.tick(); self.assertEqual([p[0] for p in L.trouble], ["Set-up file"]); self.assertTrue(L.view("phone")["stopped"])
+        e.s.x("UPDATE findings SET status='normal' WHERE value='Set-up file'"); self.assertIsNone(L.view("phone")); L.config = keep; c[0] += 121; L.tick(); self.assertEqual(L.trouble, [])      # removed on purpose, then put back
+
+    def test_no_answer(self):
+        for x in (urllib.error.URLError("down"), [dict(domain="no time")]):
+            e, c, L = self.grown(); self.keep = False; self.rows = x; L.online = lambda: False; self.pass_(c, L, 7200); self.assertEqual(L.trouble, [])      # this Mac is offline itself
+            L.online = lambda: True; self.pass_(c, L, 3000); self.assertEqual(L.trouble, []); self.pass_(c, L, 1200); self.assertEqual([p[0] for p in L.trouble], ["Connection"]); self.rows = []; c[0] += 121; L.tick(); self.assertEqual(self.bad(e), [("Connection", "over")])
+
+    def test_switched_off_at_nextdns(self):
+        for sett, want in ((dict(enabled=False), "Logging"), (dict(enabled=True, drop=dict(domain=True)), "Logging"), (dict(enabled=True, drop={}, retention=3600), "Logging time")):
+            e, c, L = self.grown(); self.sett = sett; c[0] += 3601; L.tick(); self.assertEqual([p[0] for p in L.trouble], [want]); self.sett = dict(enabled=True, drop={}, retention=604800); c[0] += 3601; L.tick(); self.assertEqual(self.bad(e), [(want, "over")])
+
+    def test_a_device_goes_quiet(self):
+        e, c, L = self.grown(); on = dict(phone=True, iPad=True); e.devices = types.SimpleNamespace(view=lambda w=0: [dict(name=k, on=v) for k, v in on.items()]); self.keep = False; self.rows = []
+        self.pass_(c, L, 11 * 3600, 600); self.assertEqual(L.trouble, []); on["phone"] = False; self.pass_(c, L, 3 * 3600, 600); self.assertEqual(L.trouble, []); on["phone"] = True; c[0] += 121; L.tick(); self.assertEqual([p[0] for p in L.trouble], ["phone is quiet"]); self.assertIn("for 14 hours, although it is online", L.trouble[0][3])
+        self.assertTrue(L.view("phone")["stopped"]); self.assertEqual((L.view("iPad")["stopped"], L.view("iPad")["trouble"]), ("", [])); self.rows = [self.at(self.T - c[0], "slack.com")]; c[0] += 121; L.tick(); self.assertEqual(self.bad(e), [("phone is quiet", "over")])
+        self.rows = []; c[0] += 3 * 3600; e.s.x("INSERT INTO phone_flow VALUES('phone',1,'Game','1.1.1.1','',1,1,1,?)", int(c[0])); L.tick(); self.assertIn("although it is in use", L.trouble[0][3])      # traffic but no lookups: another VPN, or the profile is gone
+
+    def test_unknown_device(self):
+        e, c, L = self.grown(); self.rows = [self.at(-60 - i, f"s{i}.com", "Router") for i in range(49)]; c[0] += 121; L.tick(); self.assertEqual(L.trouble, []); self.rows = self.rows + [self.at(-115, "x.com", "Router")]; c[0] += 121; L.tick(); self.assertEqual([p[0] for p in L.trouble], ["Unknown device"]); self.assertIn("called Router", L.trouble[0][3])
+        c[0] += 2 * 86400; self.rows = [self.at(self.T - c[0], "slack.com"), self.at(self.T - c[0], "github.com", "iPad")]; L.tick(); self.assertEqual(L.trouble, [])
+
+    def test_the_app_must_open_on_the_phone(self):
+        e, c, L = self.grown(); e.s.set("phone", dict(host="mac.tail1.ts.net", user="me@x")); c[0] += 3601; L.tick(); self.assertEqual(L.trouble, [])      # no device asks NextDNS for this Mac, so nothing is wrong
+        self.rows = [self.at(self.T - c[0], "mac.tail1.ts.net")]; c[0] += 3601; L.tick(); self.assertEqual([p[0] for p in L.trouble], ["Address of this Mac"]); self.assertIn("mac.tail1.ts.net with the address 100.64.0.9", L.trouble[0][4][0])
+        self.rew = [dict(name="mac.tail1.ts.net", content="100.64.0.8")]; c[0] += 3601; L.tick(); self.assertEqual(len(L.trouble), 1); self.rew[0]["content"] = "100.64.0.9"; c[0] += 3601; L.tick(); self.assertEqual(self.bad(e), [("Address of this Mac", "over")])
+        self.rew = []; L.me = lambda: []; c[0] += 3601; L.tick(); self.assertEqual(L.trouble, [])      # Tailscale is off, so nothing is known
+
+    def test_days_that_are_gone_are_said(self):
+        e, c, L = self.grown(); gaps = lambda: [r["text"] for r in e.s.q("SELECT text FROM events WHERE kind='gap'")]; c[0] += 5 * 86400; self.rows = [self.at(self.T - c[0], "slack.com")]; L.tick(); self.assertEqual(gaps(), []); c[0] += 8 * 86400; L.tick(); self.assertEqual(len(gaps()), 1); self.assertIn("off for longer than NextDNS keeps them", gaps()[0])
+
+    def test_said_once_and_at_once(self):
+        e, c, L = self.grown(); e.s.set("calm_at", int(c[0])); self.sett = dict(enabled=False); c[0] += 3601; L.tick(); n = e.notices(); self.assertEqual([(x["title"], x["urgent"]) for x in n], [("Phone and iPad site log", False)]); self.pass_(c, L, 2 * 3600); L2 = K.Lookups(e, L.ask, L.config, L.me); c[0] += 121; L2.tick(); c[0] += 3601; L2.tick()
+        self.assertEqual(e.notices(), []); self.assertEqual(self.bad(e), [("Logging", "open")]); self.assertEqual(len(e.s.q("SELECT 1 FROM events WHERE kind='sitelog'")), 1)
 
     def test_the_key_stays_with_nextdns(self):
         import http.server

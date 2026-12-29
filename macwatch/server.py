@@ -235,7 +235,7 @@ def api(e, path, qs):
         for f in out:
             if f["status"] == "open":
                 f["signer"] = signer(f["path"])[1] if f["path"] and f["kind"] not in ("new-app", "startup") else ""
-                f["todo"] = todo(f); f["expected"] = expected(f["kind"], f["value"])
+                f["todo"] = next((p[4] for p in getattr(getattr(e, "lookups", None), "trouble", ()) if p[0] == f["value"]), ["This closes by itself when it works again."]) if f["kind"] == "sitelog" else todo(f); f["expected"] = expected(f["kind"], f["value"])
         return out
     if path == "/api/apps":
         week = int(time.time()) - 7 * 86400
