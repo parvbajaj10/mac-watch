@@ -15,10 +15,10 @@ from macwatch.updates import Updates
 PORT, NOW, rnd = 8790, int(time.time()), random.Random(4)
 nobody = lambda path: ("", "", "ok"); engine.signer = nobody; server.signer = nobody; server.about = lambda *a: ""       # no look at the programs really installed here
 # Public addresses of large services. Who contacts whom, when and how much is made up.
-SITES = {"github.com": "140.82.112.4", "apple.com": "17.253.144.10", "fonts.example.com": "142.250.72.14", "cdn.example.net": "104.16.132.229", "mail.example.org": "13.107.42.14", "files.example.com": "162.125.248.18",
-         "news.example.net": "151.101.1.140", "music.example.com": "35.186.224.25", "sao.example.com": "177.71.128.10", "tokyo.example.com": "13.112.0.10", "sydney.example.com": "13.54.0.10", "cape.example.com": "13.244.0.10", "mumbai.example.com": "13.126.0.10", "paris.example.com": "13.36.0.10"}
-APPS = {"Safari": ["github.com", "news.example.net", "cdn.example.net", "fonts.example.com", "paris.example.com"], "Mail": ["mail.example.org", "apple.com"], "Music": ["music.example.com", "apple.com"], "Notes Sync": ["files.example.com", "tokyo.example.com"],
-        "Photo Editor": ["cdn.example.net", "sydney.example.com"], "Team Chat": ["mumbai.example.com", "cdn.example.net"], "Backup": ["files.example.com", "sao.example.com"], "Weather": ["apple.com", "cape.example.com"]}
+SITES = {"github.com": "140.82.112.4", "apple.com": "17.253.144.10", "fonts.example": "142.250.72.14", "fastcdn.example": "104.16.132.229", "mailbox.example": "13.107.42.14", "cloudfiles.example": "162.125.248.18",
+         "dailynews.example": "151.101.1.140", "songstream.example": "35.186.224.25", "backups.example": "177.71.128.10", "notes-sync.example": "13.112.0.10", "photofilters.example": "13.54.0.10", "forecast.example": "13.244.0.10", "teamchat.example": "13.126.0.10", "museum.example": "13.36.0.10"}
+APPS = {"Safari": ["github.com", "dailynews.example", "fastcdn.example", "fonts.example", "museum.example"], "Mail": ["mailbox.example", "apple.com"], "Music": ["songstream.example", "apple.com"], "Notes Sync": ["cloudfiles.example", "notes-sync.example"],
+        "Photo Editor": ["fastcdn.example", "photofilters.example"], "Team Chat": ["teamchat.example", "fastcdn.example"], "Backup": ["cloudfiles.example", "backups.example"], "Weather": ["apple.com", "forecast.example"]}
 
 
 def row(app, host, size=1.0, denied=0):
@@ -52,15 +52,15 @@ def main():
         h = time.localtime(t).tm_hour; busy = .15 if h < 7 else 1 if h < 19 else .6
         e.sample([row(a, rnd.choice(s), 40 * busy) for a, s in APPS.items() if rnd.random() < busy], t, live=False)
     e.s.x("DELETE FROM findings"); e.s.x("DELETE FROM events")
-    e.finding(NOW - 240, "malware", "danger", "Free Video Converter", "203.0.113.66", "", "Free Video Converter tried to reach bad.example.org: site serving malware right now, listed by URLhaus")
+    e.finding(NOW - 240, "malware", "danger", "Free Video Converter", "203.0.113.66", "", "Free Video Converter tried to reach bad-site.example: site serving malware right now, listed by URLhaus")
     e.finding(NOW - 4200, "permission", "look", "Photo Editor", "ScreenCapture|photo.editor", "", "Photo Editor was given a new permission: screen recording")
-    e.finding(NOW - 9100, "first-country", "look", "Notes Sync", "JP", SITES["tokyo.example.com"], "Notes Sync contacted a new country: JP (Amazon.com, Inc.)")
+    e.finding(NOW - 9100, "first-country", "look", "Notes Sync", "JP", SITES["notes-sync.example"], "Notes Sync contacted a new country: JP (Amazon.com, Inc.)")
     e.finding(NOW - 16000, "new-app", "look", "Weather", "", SITES["apple.com"], "Weather went online for the first time")
     e.s.x("UPDATE findings SET notified=1")
     srv = serve(e, hub, PORT)
     def traffic():
         while True:
-            e.sample([row(a, rnd.choice(APPS[a]), 3) for a in rnd.sample(list(APPS), 3)] + ([row("Free Video Converter", "sao.example.com", denied=2)] if rnd.random() < .12 else [])); time.sleep(1.6)
+            e.sample([row(a, rnd.choice(APPS[a]), 3) for a in rnd.sample(list(APPS), 3)] + ([row("Free Video Converter", "backups.example", denied=2)] if rnd.random() < .12 else [])); time.sleep(1.6)
     threading.Thread(target=traffic, daemon=True).start()
     print(f"Demo with invented data: http://127.0.0.1:{PORT}/?open={ticket(secret())}", flush=True)
     try: srv.serve_forever()

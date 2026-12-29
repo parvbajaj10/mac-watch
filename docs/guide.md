@@ -1,0 +1,192 @@
+# Mac Watcher, the guide
+
+How each part works, and how to set up the optional ones. For a first look, start with the [README](../README.md).
+
+[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
+
+## Keys and commands
+
+Keys: `f` full screen, `r` replay the day, `t` tree or globe, `b` board. Drag to spin, scroll to zoom, double click to return home. Press the day chart to replay from that moment.
+
+`setup.sh` also builds the small companion app, `Mac Watch.app`. It sends the notifications, finds your city and, once you turn it on under System Settings, Privacy & Security, Full Disk Access, tells you about new app permissions.
+
+    ./mac-watch stop            stop it
+    ./mac-watch login off       no longer start at login
+    ./mac-watch phone off       close the way in for your devices
+    ./mac-watch test-alert      check that notifications reach you
+
+## What you see
+
+- **Green** streaks are allowed traffic, **white** is an app's first contact with a company, **red** is blocked or known malware.
+- A streak leaving home is data sent. A dimmer one arriving is data received.
+- Orbiting lights are your busiest apps. Your devices ride the outer shell.
+- A beam from an app to home is traffic served from near you. Its exact server location is not known, so no landing point is invented.
+- A country turns red if a blocked or malware address there was contacted in the last 30 minutes.
+
+## One app, and the tree
+
+Click an app on the globe or under Busiest apps to see only that app: what it sent, where to, who made it and what it may do. The button next to replay (or `t`) turns the globe into a tree: this Mac, its apps, the programs they run and the sites those contact. Thicker is more data, white is new today, red is on a malware list, faint is quiet for half an hour, and sparks are traffic happening right now. Point at a site for when it was first seen, how many other apps use it and its address. Click it to open it in Details.
+
+Details is the page of one app: every site down to host names, addresses and owners for today, 7 or 30 days, its permissions, startup items and a timeline. On this Mac it can show the app in Finder, open the right settings page and, only while there is an urgent finding, quit it. Nothing is looked up outside for any of this. Small rings on a branch are the programs in between, like a shell or npm: point at the program to read them. They are seen while a program runs, so one that lives for less than about two seconds may be missing. Press the day chart to replay from that moment.
+
+## First contact
+
+For the first 24 hours it learns and stays quiet. After that it flags a new app going online, and a known app contacting a new company or country.
+Browsers and developer tools are skipped, because they contact whatever you ask them to. Malware is flagged from the first second, in every app.
+
+## Alerts
+
+Known malware, remote connections and unsigned programs that set themselves to start by themselves notify you at once. Everything else is bundled, at most every 4 hours.
+Each finding on the board says what to do. "Expected" keeps it quiet from now on. "Hide" puts it away until it happens again.
+Background services that come with one app share one card. If you have had that developer on this Mac for over a week, they only get a line in the log, unless the service is started in an unusual way. Unsigned ones always get an urgent card of their own.
+An alert counts as delivered only when the companion app has received it.
+
+## Urgent alerts on your iPhone
+
+Make a Telegram bot with @BotFather and put its token into `.env` as `TELEGRAM_BOT_TOKEN=`. Then open Settings on the iPhone, press Connect and press Start in Telegram. The link carries a code that works for half an hour, so only that chat ever gets anything. A message says how many urgent findings there are, never which app or site. It works while this Mac is awake, and you get a card when messages stop arriving.
+
+## Malware lists
+
+Shown red: Feodo Tracker, Spamhaus DROP, URLhaus and, with a key, ThreatFox sites. For review only: C2IntelFeeds and ThreatFox addresses. All are compared on this Mac.
+
+URLhaus and ThreatFox sites list host names, so they only work once the Little Snitch helper is installed. Mac Watcher flags, Little Snitch blocks: see Blocking under Settings.
+
+ThreatFox needs a free key from [abuse.ch](https://auth.abuse.ch), in `.env` as `THREATFOX_KEY=`. Only entries marked 100% certain are used.
+
+DROP list (c) The Spamhaus Project.
+
+## Extra checks
+
+- Review only shows what needs you. An app from Apple, the App Store, Homebrew or a developer you already have that contacts something new gets a line in the activity log, not a card. Known malware always alerts.
+- Several signs from one app within a day (new, starts by itself, new permission, open to other devices and so on) become one card. It is urgent when no known developer signed the app.
+- Ways into this Mac: a new SSH key or a new file that hands out admin rights is urgent. Changes to the SSH settings, the hosts file or the sudo password check get a card, and changes made by a macOS update only a line. Only fingerprints of keys are kept.
+- No Time Machine backup, or none for ten days. Another way of backing up? Mark it as expected.
+- An app that sends over 25 MB in a day and three times its busiest day of the last two weeks. Browsers and developer tools are left out, and so is your home network. It needs a week of history first.
+- A new program that reads your key presses. A script counts by its file, because Python itself is signed. The list of all of them is under Access. For the first three days only unsigned ones are reported.
+- While you were away: what was sent, who connected and what was used, after 30 minutes without a key press or mouse move.
+- An app whose developer changes or disappears. Must be seen twice, so an update in progress does not count.
+- A router replaced by another device in the middle of a connection.
+- A program without a known developer that contacts one place on a timer. On 30 days of history a timer rule for all apps would have flagged 32 normal ones, so signed programs are left out.
+- New trusted certificates, profiles, proxies, DNS servers, extensions; macOS protections being switched off.
+- A warning on the page when Little Snitch's log, the alert helper or a malware list goes quiet.
+
+## New doors, extensions and Wi-Fi
+
+- **New open door:** you are told when a program starts to accept connections from other devices. Urgent when no known developer signed it. For Python, Node and shells every port counts by itself.
+- **Browser extensions:** you are told when one can do more than before (Chrome, Arc, Brave, Edge, Comet, Atlas, Firefox). Safari does not record this.
+- **Wi-Fi:** you are told at once when you join a network that is open or uses outdated protection, and urgently when a network you know is suddenly less protected. macOS hides network names, so a network is known by its router. A copy of your network with another router looks like a new network.
+
+## Who opens saved passwords and cookies
+
+Optional, with Santa: `sudo ./admin/secrets.sh`, then install the profile that opens. Santa then writes down which programs open the files where browsers keep passwords and cookies. It never blocks and never reads what is in them. A program without a known developer, or a command like `cp` or `python`, is urgent. A known app gets one calm card the first time. Undo with `sudo ./admin/secrets.sh remove`.
+
+## Data breaches at sites you use
+
+Once a day the public list of [Have I Been Pwned](https://haveibeenpwned.com) is fetched, without a key, and compared on this Mac with the sites your apps, phone and iPad contacted. You get a card when one of them had a breach that became known in the last year, urgent when passwords leaked and it is new. Nothing about you is sent. It cannot know whether you have an account there, or whether your own data is in it: for that, use their free [email alerts](https://haveibeenpwned.com/NotifyMe). Sites they mark as sensitive are only named under Details. The list is by Have I Been Pwned, CC BY 4.0.
+
+## Updates and security holes
+
+The Updates tab shows what is out of date on this Mac and which of it has known security holes: apps, Homebrew, Python environments, global Node tools, and the lock files of projects on your own GitHub accounts.
+
+- New versions are looked up every day, holes every week. Nothing is installed until you press Update. Only your own projects never get a button, because an update can break code.
+- You get an alert only for a hole that is used in real attacks (CISA's list) and has a fix, and at once for a package that is malware itself. The rest is a sorted list.
+- A version that is less than three days old waits, in case it was tampered with. A fix for a hole under attack does not wait.
+- The buttons for many at once only take updates in which nothing moves to a new main version, including everything that shares a library with them. Every other row says what else it would move.
+- After a Homebrew update it checks that every Homebrew tool still finds its libraries, and gives commands like `python3` back to the version you had.
+- If a Python update breaks another package, the old version is put back. Apps from Homebrew are updated in a Terminal window, because some ask for your password. Other apps update themselves; nothing is replaced for you.
+- Python, Node and projects need [OSV-Scanner](https://github.com/google/osv-scanner): `brew install osv-scanner`. It sends names and versions of public packages to osv.dev, nothing else. Desktop, Documents and Downloads are not searched, because macOS would ask for permission.
+
+## History
+
+Every day that is still kept, with its busiest apps, places, findings, camera and microphone use, and log. "Replay this day" plays it on the globe. The top shows your last 7 days in a few lines: what is new, what sent the most, what was flagged. Search finds which app contacted a site or company, on this Mac and on your devices. The answers never leave this Mac.
+
+## Explain
+
+Every company under Apps, and most findings, have an Explain button. It first shows what this Mac knows. "Ask Claude" then sends exactly the text shown, through Claude Code and your own Claude plan, with no tools and no access to files. Claude Code adds your account email, macOS version and the date. Websites opened in a browser, your account name and what was typed after a program's name are never included. Answers are saved here, so the same question is not sent twice.
+
+## On your iPhone and iPad
+
+`mac-watch phone on`, then open the address it prints in Safari with Tailscale on, Share, Add to Home Screen. Layouts are made for large iPhones and 11-inch iPads, both ways up. It is plain http on purpose: Tailscale already encrypts it, and an https certificate would put this Mac's name in a public register. The Mac has to be awake and mac-watch running. Notifications appear on the Mac; [urgent ones can also reach the iPhone](#urgent-alerts-on-your-iphone).
+
+Each of your Tailscale devices is a light on the outer ring. Grey and still means not connected. Tap one to see its own view.
+
+**Live iPhone and iPad view.** Once per device: connect it by cable, tap Trust, and in Finder turn on "Show this iPhone when on Wi-Fi". Nothing is installed on it.
+- By cable: apps, places and amounts, from iOS's own packet recorder. Only headers are read; content is never kept.
+- On the same Wi-Fi: apps and amounts, from the data-use lines of the device's log. iOS refuses the recorder without a cable, so places are the ones last seen by cable.
+- Away from home, optional: let the device use this Mac as its Tailscale exit node while you watch. You then see sites, places and amounts on any network. App names are guesses from what the cable showed and are marked "probably". The more you use it by cable with this view open, on either device, the more names it knows; the rest say "App not known". The steps are under Details, "Watch it away from home". Set Exit Node back to None afterwards: if the Mac sleeps, the device has no internet until you do.
+
+- It records only while that view is open, and stops 30 seconds after.
+- Optional: Details can add the last 7 days from Apple's App Privacy Report, a file you export by hand.
+- Optional: a site log that works day and night, away from home too, without a cable. See [Site log](#site-log-for-iphone-and-ipad).
+
+## Site log for iPhone and iPad
+
+Optional. Shows which sites your iPhone and iPad looked up, on Wi-Fi and on mobile data, also for the hours when this Mac was off. No app to install, no Apple developer fee, and nothing passes through this Mac.
+
+It uses [NextDNS](https://nextdns.io), a DNS service with a free plan. NextDNS writes down each lookup, Mac Watcher collects the list and checks it against the malware lists. You see sites and times only: no amounts, and app names are guesses. NextDNS sees the names of the sites those devices visit, so decide whether you are fine with that.
+
+1. Make a NextDNS account. Under Settings, choose how long it keeps logs and turn on Cache Boost and CNAME Flattening, which save lookups. To only watch, turn off the blocklists under Security and Privacy.
+2. Create a file `.env` in this folder with `NEXTDNS_PROFILE=` and your profile's ID, and `NEXTDNS_API_KEY=` and the key from your NextDNS account page, each on its own line. Then run `chmod 600 .env`. Git ignores the file. You can leave the key out and keep it in the Keychain instead: `security add-generic-password -U -s mac-watch-nextdns -a nextdns -w`.
+3. Make one profile per device at [apple.nextdns.io](https://apple.nextdns.io) and install it on that device. The device name must contain `iPhone` or `iPad`. Under More options, exclude Apple's own sites: `apple.com, icloud.com, aaplimg.com, apple-dns.net, mzstatic.com, cdn-apple.com, icloud-content.com, apple-cloudkit.com, apple.news`. In a short test they were about a third of all lookups and say little.
+4. If you open Mac Watcher on the phone through Tailscale, add a rewrite in NextDNS under Settings: your Mac's full Tailscale name, pointing to its Tailscale address. Without it the phone asks NextDNS for that name and the page no longer opens.
+
+The free plan covers 300,000 lookups a month. Details shows how many you used. Past the limit only the log pauses; the internet on your devices keeps working.
+
+It warns when it goes quiet, and closes the warning when it works again: free lookups running out or used up, key refused, profile or `.env` gone, NextDNS not readable for an hour, logging switched off there, a device silent for long (phone 12 hours, iPad 3 days, while online), a device with an unknown name, this Mac's address missing at NextDNS, and days that were already deleted.
+
+## How places are worked out
+
+1. The address is looked up in an offline copy of DB-IP Lite.
+2. The reply time is checked against the speed of light in fibre. If a "San Francisco" server answers in 13 ms, it is not in San Francisco, and it is shown as near you.
+3. Home comes from macOS Location Services through `Mac Watch.app`, rounded to about 1 km. The same app reads which apps you allowed to use the camera, files and so on, so it needs Full Disk Access. After rebuilding it, switch that off and on again.
+
+IP locations are estimates: usually right for the country, less so for the city.
+
+## Who can open the page
+
+Your own browsers on this Mac just open the page. Other programs, other accounts and websites are refused. A browser that is not recognised gets in once you type `mac-watch`. Your iPhone and iPad come in through Tailscale and notice nothing. The key is in `data/key`; delete it and restart to lock everyone out.
+
+## It checks itself
+
+- If Little Snitch's log, macOS's connection list, the sensor log, Santa or Micro Snitch stops reporting, you get an urgent alert and the page says "Watching, but not everything". It closes by itself when the source is back.
+- The checks of startup items, permissions, remote sessions and Wi-Fi run one by one, so one that fails does not stop the others. If they keep failing for 5 minutes, that is an urgent alert too.
+- Time in which Mac Watcher was not running is written in the log.
+- When it starts it first adds what Little Snitch logged in the last hours without it, such as the first minute after login. It also opens Micro Snitch once, which does not open at login by itself.
+- While Little Snitch is silent, macOS's own connection list fills in, including the first minute.
+- A program with a familiar name but another place and developer gets its own name, such as "Slack (Downloads)".
+- A startup item that runs a script is judged by the script, not by the shell that runs it.
+- "Expected" on a change (firewall off, new permission, new startup item, a camera or microphone nobody explained) covers that one time. On a remote visitor it covers 12 hours, and one of your own Tailscale devices for good. On a connection it covers that app and address for good.
+- Updates reach your iPhone and iPad by themselves. Only the icon, name and launch picture need the app to be added to the Home Screen again.
+
+## Little Snitch detail
+
+Adds host names, blocked connections and up to 30 days of history. Read `admin/install.sh` first, it is short.
+
+    sudo ./admin/install.sh
+    sudo ./admin/uninstall.sh
+
+After a change to the two helpers: `sudo ./admin/update.sh`. It also deletes the history file that was already imported. The helper checks Little Snitch's signature before every start.
+
+## KnockKnock and Santa
+
+KnockKnock (`brew install --cask knockknock`) scans everything that can start by itself, once a day, with its VirusTotal lookup off. Santa records every program that runs, online or not: `brew fetch --cask santa`, then `sudo ./admin/santa.sh`. It stays in Monitor mode. Only programs without a known developer are passed on, without what was typed after their name. Undo with `sudo ./admin/santa.sh remove`.
+
+Never use `sfltool dumpbtm` here: it makes macOS ask for an administrator.
+
+## The .env file
+
+Everything in it is optional. Create a file `.env` in this folder, one line each, and run `chmod 600 .env`. Git ignores it.
+
+| Line | For |
+|---|---|
+| `NEXTDNS_PROFILE=` and `NEXTDNS_API_KEY=` | [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) |
+| `TELEGRAM_BOT_TOKEN=` | [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) |
+| `THREATFOX_KEY=` | [More malware sites](#malware-lists) |
+
+## Upkeep
+
+- Tests, after `./setup.sh`: `/usr/bin/python3 -W ignore -m unittest tests.test_all`
+- The location list renews itself each month (about 92 MB). `./setup.sh` does it by hand
+- Rebuild the companion app: `./helper/build.sh`
+- `data/` holds your traffic history. It is private to your account and git ignores it. After 90 days everything about where and when is deleted and overwritten. The names of your programs and their developers stay, so that known ones are still known.
+- One copy of the records a day, the last three are kept in `data/copies`. If the records are damaged at start, the newest good copy is used and you are told
