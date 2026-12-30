@@ -105,7 +105,7 @@ export class Globe {
     }; requestAnimationFrame(loop);
   }
   // The size the globe opens at. On a wide screen it stays clear of the panels; upright screens and phones have their own fit.
-  resting() { return this.tight || this.w <= this.h ? 1 : .7; }
+  resting() { return this.tight || this.w <= this.h ? 1 : this.low ? .56 : .7; }
   now() { return (performance.now() - this.t0) / 1000; }
   buffer(d) { const g = this.gl, b = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, b); if (d) g.bufferData(g.ARRAY_BUFFER, d, g.STATIC_DRAW); return b; }
   program(v, f) {

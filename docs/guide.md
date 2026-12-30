@@ -173,7 +173,7 @@ Every company under Apps, and most findings, have an Explain button. It first sh
 
 ## On your iPhone and iPad
 
-`mac-watch phone on`, then open the address it prints in Safari with Tailscale on, Share, Add to Home Screen. Layouts are made for large iPhones and 11-inch iPads, both ways up. It is plain http by default: Tailscale already encrypts it, and an https certificate puts this Mac's name in a public register. With plain http the Mac has to be awake and mac-watch running, because iOS loads the page from the Mac each time. Notifications appear on the Mac; [urgent ones can also reach the iPhone](#urgent-alerts-on-your-iphone).
+`mac-watch phone on`, then open the address it prints in Safari with Tailscale on, Share, Add to Home Screen. Layouts are made for large iPhones and 11-inch iPads, both ways up. An iPhone turned on its side shows a lighter version of the iPad view, with the lists, the day chart and the tree. It is plain http by default: Tailscale already encrypts it, and an https certificate puts this Mac's name in a public register. With plain http the Mac has to be awake and mac-watch running, because iOS loads the page from the Mac each time. Notifications appear on the Mac; [urgent ones can also reach the iPhone](#urgent-alerts-on-your-iphone).
 
 **An app that also opens without the Mac.** With https, iOS lets the app keep a copy of itself. It then always opens in full screen, also with the Mac asleep, with Tailscale off or without internet. It shows the data from the last time you had it open, says why it is not live, and goes live by itself.
 
