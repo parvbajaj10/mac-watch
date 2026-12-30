@@ -59,9 +59,10 @@ class Reach:
 
     # ---- connecting, once ----
     def connect(self):
-        """A link that works for half an hour. Whoever opens the bot without it gets no answer."""
-        key = self.token()
+        """Goes on where it was switched off. The first time it gives a link that works for half an hour. Whoever opens the bot without it gets no answer."""
+        key, was = self.token(), self.e.s.get("reach_paused")
         if not key: return dict(error="Put the bot's token into .env first.")
+        if was: self.e.s.set("reach_paused", None); self.e.s.set("reach_from", int(self.e.now())); self.e.s.set("reach_chat", was); self.why, self.wait = "", 0; return dict(ok=True)
         try: self.bot = self.call(key, "getMe")["username"]
         except (OSError, ValueError, KeyError, TypeError): return dict(error="Telegram did not accept the token, or cannot be reached.")
         code = secrets.token_urlsafe(18); self.e.s.set("reach_code", [code, int(self.e.now())]); self.wait = 0; return dict(ok=True, link=f"https://t.me/{self.bot}?start={code}")
@@ -90,6 +91,8 @@ class Reach:
         except (OSError, ValueError, KeyError, TypeError): return dict(error="Telegram did not take it. Is this Mac online, and is the bot still in your chats?")
 
     def off(self):
+        """Pauses. A bot that was blocked or refused is forgotten, so that switching on connects it anew."""
+        self.e.s.set("reach_paused", None if self.why in ("blocked", "refused") else self.e.s.get("reach_chat")); self.why, self.since = "", 0
         for k in ("reach_chat", "reach_code"): self.e.s.set(k, None)
         self.e.over("reach", "iPhone alerts", "lost", ""); return dict(ok=True)
 

@@ -61,7 +61,7 @@ An alert counts as delivered only when the companion app has received it.
 
 ## Urgent alerts on your iPhone
 
-Make a Telegram bot with @BotFather and put its token into `.env` as `TELEGRAM_BOT_TOKEN=`. Then open Settings on the iPhone, press Connect and press Start in Telegram. The link carries a code that works for half an hour, so only that chat ever gets anything. A message says how many urgent findings there are, never which app or site. It works while this Mac is awake, and you get a card when messages stop arriving.
+Make a Telegram bot with @BotFather and put its token into `.env` as `TELEGRAM_BOT_TOKEN=`. Then open Settings on the iPhone, switch on Telegram alerts, press Open Telegram and then Start. Switching it off is a pause, so you connect only once. The link carries a code that works for half an hour, so only that chat ever gets anything. A message says how many urgent findings there are, never which app or site. It works while this Mac is awake, and you get a card when messages stop arriving.
 
 ## Malware lists
 

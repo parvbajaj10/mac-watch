@@ -1427,6 +1427,11 @@ class ToThePhone(unittest.TestCase):
     def test_trouble_is_said_and_nothing_is_lost(self):
         e, c, R = self.on(); e.alert("malware", "danger", "X", "y", "z"); self.err = urllib.error.URLError("down"); R.tick(); F = lambda: [f["status"] for f in e.s.q("SELECT status FROM findings WHERE kind='reach'")]; self.assertEqual(F(), []); c[0] += 31; self.err = None; R.tick(); self.assertEqual(len(self.sent), 1)
         self.err = urllib.error.HTTPError("u", 403, "blocked", {}, None); e.alert("malware", "danger", "X", "y2", "z"); c[0] += 31; R.tick(); self.assertEqual(F(), ["open"]); self.assertIn("error", R.test()); self.err = None; c[0] += 61; R.tick(); self.assertEqual((F(), len(self.sent)), (["over"], 2)); R.off(); self.assertFalse(R.view()["on"])
+    def test_off_is_a_pause(self):
+        e, c, R = self.on(); R.off(); self.assertFalse(R.view()["on"]); e.alert("malware", "danger", "X", "y", "z"); c[0] += 60; R.tick(); self.assertEqual(self.sent, []); self.assertIn("error", R.test())
+        self.assertNotIn("link", R.connect()); self.assertTrue(R.view()["on"]); R.tick(); self.assertEqual(self.sent, [])      # nothing from the time it was off
+        c[0] += 60; e.alert("malware", "danger", "X", "y2", "z"); R.tick(); self.assertEqual(len(self.sent), 1)
+        R.why = "blocked"; R.off(); self.assertIn("link", R.connect()); self.assertFalse(R.view()["on"])                       # a blocked bot starts anew
     def test_token(self):
         with tempfile.TemporaryDirectory() as d:
             p = d + "/.env"; self.assertEqual(RE.token(p), "")

@@ -87,13 +87,13 @@ def todo(f):
     if kind == "device": return ["In a call or recording? Press Expected.", "Not you? Check who may use it under Access."]
     if kind == "incoming": return ["Shared on purpose? Press Expected.", f"Not you? Quit {app} and turn on the firewall."]
     if kind == "remote": return ["You, from another device? Press Expected.", f"Not you? Turn off {app} under Sharing.", "Then change this Mac's password."]
-    if kind == "startup": return [f"Just installed or updated {app}? Press Expected.", f"Not you? Turn it off under {login}.", "Then delete the program under Details."]
+    if kind == "startup": return [f"Just installed or updated {app}? Press Expected.", f"Not you? Turn it off under {login}.", "Then delete the program shown below."]
     if kind == "permission": return ["Just allowed it? Press Expected.", "Not you? Remove it under Privacy & Security."]
     if kind == "combo" and urgent: return [f"Trust {app}? Press Expected.", f"Not you? Quit it and remove it under {login} and Privacy & Security.", "Delete it, then change passwords from another device."]
     if kind == "combo": return [f"Just installed or updated {app}? Press Expected.", f"Not you? Quit and delete {app}."]
     if kind == "way":
-        return {"SSH key": ["Added it yourself? Press Expected.", "Not you? Turn off Remote Login, and delete the line under Details from ~/.ssh/authorized_keys.", "Then change this Mac's password."],
-                "Hosts file": ["Added by you or a developer tool? Press Expected.", "Not you? Remove the lines under Details from /etc/hosts."]}.get(app, ["Changed it yourself? Press Expected.", "Not you? Undo what Details shows and change this Mac's password."])
+        return {"SSH key": ["Added it yourself? Press Expected.", "Not you? Turn off Remote Login, and delete the line shown below from ~/.ssh/authorized_keys.", "Then change this Mac's password."],
+                "Hosts file": ["Added by you or a developer tool? Press Expected.", "Not you? Remove the lines shown below from /etc/hosts."]}.get(app, ["Changed it yourself? Press Expected.", "Not you? Undo what Details shows and change this Mac's password."])
     if kind == "secrets" and urgent: return [f"Ran {app} yourself? Press Expected.", "Not you? Turn off Wi-Fi first.", "Find and delete what started it.", "From another device: change saved passwords and sign out everywhere."]
     if kind == "secrets": return ["Import, password manager or backup? Press Expected.", f"Not you? Delete {app} and change the saved passwords."]
     if kind == "reach": return ["Check that the bot's chat is not blocked.", "New token? Put it into .env as TELEGRAM_BOT_TOKEN.", "Then connect again under Settings."]
