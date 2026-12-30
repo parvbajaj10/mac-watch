@@ -19,6 +19,7 @@ from .lookups import Lookups
 from .breaches import Breaches
 from .reach import Reach
 from .agents import Agents
+from .ports import Ports
 from .seek import Seek
 
 
@@ -50,7 +51,7 @@ def main():
     store, feeds, hub = Store(), Feeds(), Hub()
     feeds.refresh(fetch=False)
     e = Engine(store, Geo(), feeds, hub.publish, live=a.command == "run")      # an import must not end what the running copy is recording
-    e.access = Access(e); e.guard = Guard(e); e.away = Away(e); e.devices = Devices(e); e.live = Live(e); e.lookups = Lookups(e); e.breaches = Breaches(e); e.reach = Reach(e); e.seek = Seek(e); e.agents = Agents(e); e.wifi = Wifi(e); e.knock = addons.Knock(e); e.updates = Updates(e); e.extra = Watch(e)
+    e.access = Access(e); e.guard = Guard(e); e.away = Away(e); e.devices = Devices(e); e.live = Live(e); e.lookups = Lookups(e); e.breaches = Breaches(e); e.reach = Reach(e); e.seek = Seek(e); e.agents = Agents(e); e.ports = Ports(e); e.wifi = Wifi(e); e.knock = addons.Knock(e); e.updates = Updates(e); e.extra = Watch(e)
     if store.mended is not None:
         e.alert("repair", "look", "Mac Watcher", str(int(time.time())), "Mac Watcher's own records were damaged and are repaired. " + (f"They come from the copy of {store.mended}, so what came after that is missing" if store.mended else "There was no copy yet, so the history starts again today"))
     if a.command == "import":

@@ -343,6 +343,9 @@ def api(e, path, qs):
         return one_day(e, int(a)) if re.fullmatch(r"[0-9]{1,11}", a) else None
     if path == "/api/search":
         return search(s, (qs.get("q") or [""])[0])
+    if path == "/api/ports":
+        try: return e.ports.view() if getattr(e, "ports", None) else None
+        except (OSError, subprocess.SubprocessError): return dict(ports=None)
     if path == "/api/access":
         return e.access.view()
     if path == "/api/explain":
@@ -566,6 +569,9 @@ def serve(e, hub, port, key=None, who=caller):
                     return self.send(200, do()) if do else self.send(400, {"error": "bad request"})
                 if self.path == "/api/act":      # these open or quit something on this Mac, so only its own page may ask
                     got = tree.act(e, str(b["what"]), str(b.get("app", ""))) if self.headers.get("Host") in allowed else None
+                    return self.send(200, got) if got else self.send(400, {"error": "bad request"})
+                if self.path == "/api/port":      # ends something on this Mac, so only its own page may ask
+                    got = e.ports.stop(b.get("pid"), b.get("port"), b.get("since")) if self.headers.get("Host") in allowed and getattr(e, "ports", None) else None
                     return self.send(200, got) if got else self.send(400, {"error": "bad request"})
                 if self.path == "/api/exit": return self.send(200, offer_exit(b.get("on") is True))
                 if self.path == "/api/flag" and getattr(e, "agents", None): done = e.agents.answer(b.get("id"), b.get("ok") is not False, b.get("seen") is True); return self.send(200 if done else 400, {"ok": done})

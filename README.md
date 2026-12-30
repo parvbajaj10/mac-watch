@@ -13,6 +13,7 @@
 - **First contact:** a new app going online, or a known app contacting a new company or country.
 - **Malware:** addresses and sites on public malware lists, compared on your Mac, and programs that keep trying made-up sites.
 - **Changes on your Mac:** startup items, permissions, open ports, SSH keys, browser extensions, Wi-Fi security, and who uses the camera, microphone or screen.
+- **Open ports:** [every one of them](docs/guide.md#open-ports), with its program and project folder, what started it, who can reach it and who is connected now.
 - **Security holes:** out of date apps and packages, with buttons to update them.
 - **Data breaches:** at sites your apps contacted.
 - **What Claude Code did:** [only what deserves a look](docs/guide.md#what-claude-code-did), with the exact command: secrets it opened, what it deleted, what left your Mac.

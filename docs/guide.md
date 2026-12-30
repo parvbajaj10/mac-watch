@@ -2,7 +2,7 @@
 
 How each part works, and how to set up the optional ones. For a first look, start with the [README](../README.md).
 
-[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
+[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
 
 ## Keys and commands
 
@@ -86,6 +86,17 @@ Site names in Mac Watcher come from Little Snitch. LuLu keeps no log that other 
 - **New open door:** you are told when a program starts to accept connections from other devices. Urgent when no known developer signed it. For Python, Node and shells every port counts by itself.
 - **Browser extensions:** you are told when one can do more than before (Chrome, Arc, Brave, Edge, Comet, Atlas, Firefox). Safari does not record this.
 - **Wi-Fi:** you are told at once when you join a network that is open or uses outdated protection, and urgently when a network you know is suddenly less protected. macOS hides network names, so a network is known by its router. A copy of your network with another router looks like a new network.
+
+## Open ports
+
+Access lists every open TCP port, read from macOS when you open it and again every five seconds while you look. Nothing about them is stored.
+
+- **What it is:** the program, its project folder, and what started it. If that was Claude Code, you see which session.
+- **Who can reach it:** your network, only your own devices through Tailscale, or only this Mac.
+- **Who is connected now:** a program on this Mac, or the address of another device.
+- **Stop:** for servers of yours that run in a project folder or that Claude Code started, such as Node or Python. It takes a second click, asks the program to end, and works only on this Mac's own page, not on your iPhone or iPad.
+
+A program that opens a new port to other devices still gives you a card. Ports only this Mac can reach never do. UDP is not listed.
 
 ## Who opens saved passwords and cookies
 

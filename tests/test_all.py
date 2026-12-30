@@ -1,7 +1,7 @@
 import struct, socket, time, types
 import csv, datetime, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, agents as AG, flags as FL, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
+from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, agents as AG, ports as PO, flags as FL, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
 from macwatch.apps import Known, about, app_name, real_path, signer, team
 from macwatch.engine import Engine, LEARN, regular
 from macwatch.feeds import Feeds, parse, parse_hosts
@@ -3702,11 +3702,57 @@ class Recorder(unittest.TestCase):
         self.assertEqual(self.g.look_back(self.T + 20, lambda a, b: [(self.T + 11, [r, r, dict(r, path="/x/Slack.app/x"), dict(incoming=True, path="/x")])]), 1); self.assertEqual(self.e.s.q("SELECT o, how FROM agent_net"), [dict(o=14, how="probably")])
 
 
+class OpenPorts(unittest.TestCase):
+    """Who listens, who can reach it, who is connected, and what may be stopped."""
+    NET = """Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)          rxbytes      txbytes  rhiwat  shiwat    pid   epid state  options
+tcp4       0      0  *.8080                 *.*                    LISTEN                 0            0  131072  131072     70      0 00100 00000006
+tcp6       0      0  ::1.8080               *.*                    LISTEN                 0            0  131072  131072     70      0 00100 00000006
+tcp4       0      0  127.0.0.1.5432         *.*                    LISTEN                 0            0  131072  131072     71      0 00100 00000006
+tcp4       0      0  100.64.0.9.81          *.*                    LISTEN                 0            0  131072  131072 thing:72    0 00100 00000006
+tcp4       0      0  *.22                   *.*                    LISTEN                 0            0  131072  131072      1      0 00100 00000006
+tcp4       0      0  127.0.0.1.5432         127.0.0.1.60001        ESTABLISHED            0            0  131072  131072     71      0 00102 00000008
+tcp4       0      0  127.0.0.1.60001        127.0.0.1.5432         ESTABLISHED            0            0  131072  131072     73      0 00102 00000008
+tcp4       0      0  192.168.1.5.8080       192.168.1.9.51000      ESTABLISHED            0            0  131072  131072     70      0 00102 00000008
+tcp4       0      0  192.168.1.5.8080       192.168.1.9.51001      ESTABLISHED            0            0  131072  131072     70      0 00102 00000008
+tcp4       0      0  192.168.1.5.60002      8.8.8.8.443            ESTABLISHED            0            0  131072  131072     73      0 00102 00000008
+junk
+udp4       0      0  *.5353                 *.*                                           0            0  131072  131072     74      0 00100 00000006
+"""
+    PATHS = {70: "/opt/homebrew/bin/node", 71: "/opt/homebrew/bin/postgres", 72: "/x/thing", 73: "/Applications/Warp.app/Contents/MacOS/stable"}
+    def make(self, net=None, where=None):
+        e, c = engine(1_800_000_000); e.procs.parents = {70: 73, 73: 1}; e.procs.paths = dict(self.PATHS); run = lambda *a, **k: types.SimpleNamespace(stdout=net or self.NET); self.born = {70: (73, 5000), 71: (1, 10), 72: (1, 10), 73: (1, 10)}
+        return e, PO.Ports(e, look=lambda: PO.table(run), path=lambda p: self.PATHS.get(p, ""), where=lambda p: (where or {70: os.path.expanduser("~/Mine/shop")}).get(p, "/"), info=lambda p: self.born.get(p), user=lambda p: os.getuid())
+    def test_list(self):
+        e, P = self.make(); v = {r["port"]: r for r in P.view()["ports"]}; self.assertEqual(sorted(v), [22, 81, 5432, 8080]); self.assertEqual({p: r["reach"] for p, r in v.items()}, {22: "network", 81: "own", 5432: "mac", 8080: "network"}); self.assertEqual([r["port"] for r in P.view()["ports"]], [22, 8080, 81, 5432])
+        self.assertEqual((v[8080]["app"], v[8080]["folder"], v[8080]["by"], v[8080]["guests"], v[8080]["since"], v[8080]["can"]), ("node", "shop", ["Warp"], [dict(name="192.168.1.9", n=2)], 5000, True)); self.assertEqual((v[5432]["guests"], v[5432]["usual"], v[5432]["can"]), ([dict(name="Warp", n=1)], "PostgreSQL database", False)); self.assertEqual((v[22]["app"], v[22]["sharing"], v[22]["can"]), ("Remote Login (SSH)", True, False)); self.assertFalse(v[81]["can"])
+        self.assertEqual(self.make("")[1].view()["ports"] and None, None); self.assertEqual(PO.Ports(e, look=lambda: ([], [])).view()["ports"], [])
+    def test_reach(self):
+        for h, want in ((["*"], "network"), (["0.0.0.0"], "network"), (["::"], "network"), (["127.0.0.1", "::1"], "mac"), (["::ffff:127.0.0.1"], "mac"), (["100.100.1.1"], "own"), (["fd7a:115c:a1e0::1"], "own"), (["192.168.1.5"], "network"), (["127.0.0.1", "192.168.1.5"], "network"), (["100.100.1.1", "127.0.0.1"], "own"), (["fe80::1"], "network")): self.assertEqual(PO.reach(h), want, h)
+    def test_stop_only_the_one_that_was_shown(self):
+        e, P = self.make(); dead = []; K = lambda p, s: dead.append((p, s)); ok = dict(ok=True)
+        for bad in ((None, 8080, 5000), ("70", 8080, 5000), (70, "8080", 5000), (True, 8080, 5000), ([70], 8080, 5000)): self.assertIsNone(P.stop(*bad, kill=K))
+        for pid, port, since in ((71, 5432, 10), (1, 22, 0), (72, 81, 10), (70, 8081, 5000), (70, 8080, 4999), (-1, 8080, 5000), (os.getpid(), 8080, 5000), (0, 0, 0)): self.assertIn("error", P.stop(pid, port, since, kill=K), (pid, port))
+        P.user = lambda p: 0; self.assertIn("error", P.stop(70, 8080, 5000, kill=K)); P.user = lambda p: os.getuid(); self.assertEqual(dead, []); self.assertEqual(P.stop(70, 8080, 5000, kill=K), ok); self.assertEqual(dead, [(70, 15)]); self.assertTrue(e.s.q("SELECT 1 FROM events WHERE text LIKE 'You stopped node on port 8080'"))
+        def gone(*a): raise ProcessLookupError()
+        self.assertIn("error", P.stop(70, 8080, 5000, kill=gone)); self.born[70] = (73, 6000); self.assertIn("error", P.stop(70, 8080, 5000, kill=K)); self.assertEqual(len(dead), 1)      # the number belongs to another program now
+        e, P = self.make(where={70: G.ROOT}); self.assertFalse(next(r for r in P.view()["ports"] if r["port"] == 8080)["can"])      # never Mac Watcher itself
+        e, P = self.make(where={70: "/"}); self.assertFalse(next(r for r in P.view()["ports"] if r["port"] == 8080)["can"])      # runs from no project: a service, not something left open
+    def test_real_server(self):
+        import subprocess, socketserver
+        with tempfile.TemporaryDirectory(dir=os.path.expanduser("~") if os.access(os.path.expanduser("~"), os.W_OK) else None) as d:
+            r = subprocess.Popen([sys.executable, "-c", "import socket,time\ns=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(); print(s.getsockname()[1],flush=True); time.sleep(30)"], stdout=subprocess.PIPE, cwd=d, text=True)
+            try:
+                port = int(r.stdout.readline()); e, _ = engine(int(time.time())); P = PO.Ports(e); x = next(x for x in P.view()["ports"] if x["port"] == port); self.assertEqual((x["pid"], x["reach"], os.path.basename(os.path.realpath(d)) if x["folder"] else ""), (r.pid, "mac", x["folder"])); self.assertLess(abs(time.time() - x["since"]), 60)
+                if x["can"]: self.assertEqual(P.stop(r.pid, port, x["since"]), dict(ok=True)); self.assertEqual(r.wait(5), -15)
+            finally: r.kill(); r.wait(); r.stdout.close()
+
+
 class Door(unittest.TestCase):
     caller, inside, cookie = "", V.phone_path("k" * 40), "mac_watch=" + V.sign("k" * 40, "browser")
     @classmethod
     def setUpClass(c):
-        c.e, _ = engine(1_800_000_000); c.e.access = A.Access(c.e); c.e.guard = GU.Guard(c.e); c.e.away = W.Away(c.e); c.e.devices = D.Devices(c.e, lambda: None); c.e.live = LV.Live(c.e); c.e.updates = U.Updates(c.e); c.e.extra = WA.Watch(c.e); c.e.wifi = WF.Wifi(c.e); c.e.live.look = lambda d: None; c.srv = V.serve(c.e, V.Hub(), 18787, key="k" * 40, who=lambda port: c.caller); threading.Thread(target=c.srv.serve_forever, daemon=True).start()
+        c.e, _ = engine(1_800_000_000); c.e.access = A.Access(c.e); c.e.guard = GU.Guard(c.e); c.e.away = W.Away(c.e); c.e.devices = D.Devices(c.e, lambda: None); c.e.live = LV.Live(c.e); c.e.updates = U.Updates(c.e); c.e.extra = WA.Watch(c.e); c.e.wifi = WF.Wifi(c.e); c.e.live.look = lambda d: None; c.e.ports = PO.Ports(c.e, look=lambda: ([], [])); c.srv = V.serve(c.e, V.Hub(), 18787, key="k" * 40, who=lambda port: c.caller); threading.Thread(target=c.srv.serve_forever, daemon=True).start()
     @classmethod
     def tearDownClass(c): c.srv.shutdown(); c.srv.server_close()
     def ask(self, path, body=None, **h):
@@ -3794,6 +3840,13 @@ class Door(unittest.TestCase):
         self.assertEqual(self.ask("/api/device?name=phone"), 200); self.assertEqual(self.ask("/api/device?name=Mac"), 404); self.assertEqual(self.ask("/api/device?name=phone", dict(x="y" * 9000), **good), 200)
         self.assertIn(self.ask("/api/device?name=phone", dict(x=1), X_Mac_Watch="1", Origin="https://evil.example"), (403, 413)); self.assertEqual(self.ask("/api/device?name=other", dict(x=1), **good), 400); self.assertEqual(self.ask("/api/home", dict(x="y" * 9000), **good), 413)
 
+    def test_ports_only_from_this_macs_page(self):
+        j = dict(X_Mac_Watch="1", Origin="http://127.0.0.1:18787"); self.assertEqual(self.ask("/api/ports"), 200); self.assertEqual(self.ask("/api/ports", Cookie=""), 401); b = dict(pid=1, port=22, since=0)
+        self.assertEqual([self.ask("/api/port", b, **j), self.ask("/api/port", dict(pid="1", port=22), **j), self.ask("/api/port", [], **j), self.ask("/api/port", b), self.ask("/api/port", b, **dict(j, Origin="https://evil.example")), self.ask("/api/port", b, Cookie="", **j)], [200, 400, 400, 403, 403, 401])
+        host = "mac.x.ts.net"; self.e.s.set("phone", dict(host=host, user="me@example.com")); got = []
+        try: got = [self.ask(self.inside + "/api/ports", Host=host, Tailscale_User_Login="me@example.com"), self.ask(self.inside + "/api/port", b, X_Mac_Watch="1", Origin="http://" + host, Host=host, Tailscale_User_Login="me@example.com")]
+        finally: self.e.s.set("phone", None)
+        self.assertEqual(got, [200, 400])      # the phone may look, not stop
     def test_phone_only_for_owner(self):
         h = "mac.tail1.ts.net"; me = dict(Host=h, Tailscale_User_Login="me@x"); b = dict(lat=1, lon=2, label="x")
         self.assertEqual(self.ask(self.inside + "/api/state", **me), 403); self.e.s.set("phone", dict(host=h, user="me@x"))
