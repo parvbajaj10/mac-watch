@@ -6,14 +6,14 @@
 <link rel="apple-touch-startup-image" media="(device-width:834px) and (device-height:1210px) and (-webkit-device-pixel-ratio:2) and (orientation:landscape)" href="/splash-ipad-l.jpg">
 <link rel="apple-touch-startup-image" media="(device-width:834px) and (device-height:1194px) and (-webkit-device-pixel-ratio:2) and (orientation:portrait)" href="/splash-ipad3-p.jpg">
 <link rel="apple-touch-startup-image" media="(device-width:834px) and (device-height:1194px) and (-webkit-device-pixel-ratio:2) and (orientation:landscape)" href="/splash-ipad3-l.jpg">
-<title>Mac Watcher</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%237dfcae'/%3E%3C/svg%3E"><link rel="stylesheet" href="/style.css"></head>
+<title>Mac Watcher</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.4' fill='%237dfcae'/%3E%3C/svg%3E"><link rel="stylesheet" href="/style.css"></head>
 <body>
 <main id="live" aria-label="Live view">
   <canvas id="globe" aria-label="Globe showing where this Mac is sending data"></canvas>
   <div id="labels" aria-hidden="true"></div>
   <div id="tree" hidden></div>
   <section class="tl">
-    <h1 id="name">Mac Watcher</h1><p id="status" class="ok">Starting</p>
+    <div class="title"><button class="back" data-back aria-label="Back"><svg viewBox="0 0 26 14" aria-hidden="true"><path class="tail" d="M25 7H4"/><path class="tip" d="M9 1.5 3 7l6 5.5"/></svg></button><h1 id="name">Mac Watcher</h1></div><p id="status" class="ok">Starting</p>
     <div id="big">0</div><p id="bigsub">sent from this Mac today</p><p id="bigsub2" class="dim"></p>
     <h2 id="whereh">Where it went, today</h2><div id="where"></div>
   </section>
@@ -26,12 +26,12 @@
   <section class="br">
     <div id="who" role="group" aria-label="Device"></div><div class="btns"><button id="replay" class="primary" title="Replay the day">Replay the day</button><button id="stage" class="ic" title="Show as a tree">Show as a tree</button><button id="full" class="ic" title="Full screen">Full screen</button><button id="open">Open board</button></div>
     <canvas id="time" aria-label="Data sent through today"></canvas>
-    <p class="legend"><i class="g"></i>allowed <i class="w"></i>first contact <i class="a"></i>open alert <i class="r"></i>blocked or known malware</p>
+    <p class="legend" role="group" aria-label="Show only"><button data-f="g" aria-pressed="false"><i class="g"></i>allowed</button><button data-f="w" aria-pressed="false"><i class="w"></i>first contact</button><button data-f="a" aria-pressed="false"><i class="a"></i>open alert</button><button data-f="r" aria-pressed="false"><i class="r"></i>blocked or known malware</button><button data-f="" class="x" title="Show everything" aria-label="Show everything">&#215;</button></p>
   </section>
   <div id="tip" role="status"></div>
 </main>
 <main id="board" hidden aria-label="Board">
-  <header><h1>Mac Watcher</h1><p class="dim">What this Mac sends out, and what is new about it.</p><button id="back">Back to globe</button></header>
+  <header><button class="back" data-back aria-label="Back"><svg viewBox="0 0 26 14" aria-hidden="true"><path class="tail" d="M25 7H4"/><path class="tip" d="M9 1.5 3 7l6 5.5"/></svg></button><h1>Mac Watcher</h1><p class="dim">What this Mac sends out, and what is new about it.</p></header>
   <nav role="tablist"><button role="tab" data-t="review">Review</button><button role="tab" data-t="apps">Apps</button><button role="tab" data-t="history">History</button><button role="tab" data-t="access">Access</button><button role="tab" data-t="updates">Updates</button><button role="tab" data-t="settings">Settings</button></nav>
   <div id="pane" role="tabpanel"></div>
 </main>

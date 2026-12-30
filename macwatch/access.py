@@ -1,5 +1,6 @@
 """Who may, and who does, use the sensitive parts of this Mac. Read-only."""
 import glob, json, os, plistlib, re, shutil, sqlite3, subprocess, time
+from . import stopped
 from .apps import FRIENDLY, bundle_name, real_path, signer, friendly, is_browser, team
 from .engine import TOOLBOX
 from .geo import DATA, ROOT
@@ -192,7 +193,7 @@ class Access:
         self.e, self.permissions, self.doors, self.sessions, self.firewall = engine, {}, set(), [], None; self.openers, self.failed = [], set()
 
     def check_permissions(self):
-        s, found = self.e.s, allowed(); self.firewall = firewall_on(); read = {i for i, r in enumerate(found) if r is not None}
+        s, found = self.e.s, allowed(); self.firewall = firewall_on(); stopped.follow(self.e); read = {i for i, r in enumerate(found) if r is not None}
         if not read:
             self.permissions = None; return
         now = {}
@@ -311,6 +312,6 @@ class Access:
         s = self.e.s
         from .addons import KNOCK, PROGRAMS
         return dict(**self.e.guard.view(), knock=dict(s.get("knock_view") or {}, at=s.get("knock_at"), failed=self.e.knock_fails >= 3, here=os.path.exists(KNOCK)),
-                    santa=dict(here=os.path.exists(PROGRAMS), programs=s.q("SELECT path, url<>'' downloaded, blocked, last FROM programs ORDER BY last DESC LIMIT 40")), incoming=s.q("SELECT app, ip, host, n, last FROM incoming ORDER BY last DESC LIMIT 30"), now=s.q("SELECT kind, app, detail, start FROM uses WHERE end IS NULL ORDER BY start DESC"),
-                    recent=s.q("SELECT kind, app, detail, COUNT(*) n, MAX(start) last, SUM(COALESCE(end,start)-start) secs FROM uses WHERE start>=? GROUP BY kind, app, detail ORDER BY last DESC LIMIT 60", int(time.time()) - 7 * 86400),
-                    doors=[DOORS[p] for p in sorted(self.doors)], firewall=self.firewall, permissions=self.permissions, openers=self.openers, typing=self.e.extra.typing, keys=getattr(self.e.extra, "keys", []), ssh=22 in self.doors, reading=getattr(self.e.extra, "reading", None), reads=[dict(app=self.e.known.name(r["path"]), owner=r["owner"], kind=r["kind"], n=r["n"], last=r["last"]) for r in s.q("SELECT * FROM reads WHERE kind<>'keychain' ORDER BY last DESC LIMIT 40")] if getattr(self.e, "known", None) else [], breaches=self.e.breaches.view() if getattr(self.e, "breaches", None) else None, backup=self.e.extra.backup, wifi=self.e.wifi.view())
+                    santa=dict(here=os.path.exists(PROGRAMS), programs=s.q("SELECT path, url<>'' downloaded, blocked, last FROM programs ORDER BY last DESC LIMIT 1000")), incoming=s.q("SELECT app, ip, host, n, last FROM incoming ORDER BY last DESC LIMIT 1000"), now=s.q("SELECT kind, app, detail, start FROM uses WHERE end IS NULL ORDER BY start DESC"),
+                    recent=s.q("SELECT kind, app, detail, COUNT(*) n, MAX(start) last, SUM(COALESCE(end,start)-start) secs FROM uses WHERE start>=? GROUP BY kind, app, detail ORDER BY last DESC LIMIT 500", int(time.time()) - 7 * 86400),
+                    doors=[DOORS[p] for p in sorted(self.doors)], firewall=self.firewall, permissions=self.permissions, openers=self.openers, typing=self.e.extra.typing, keys=getattr(self.e.extra, "keys", []), ssh=22 in self.doors, reading=getattr(self.e.extra, "reading", None), reads=[dict(app=self.e.known.name(r["path"]), owner=r["owner"], kind=r["kind"], n=r["n"], last=r["last"]) for r in s.q("SELECT * FROM reads WHERE kind<>'keychain' ORDER BY last DESC LIMIT 1000")] if getattr(self.e, "known", None) else [], breaches=self.e.breaches.view() if getattr(self.e, "breaches", None) else None, backup=self.e.extra.backup, wifi=self.e.wifi.view())

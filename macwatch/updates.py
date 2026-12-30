@@ -81,15 +81,20 @@ def catalogue(casks):
     return out
 
 
+def version(p):
+    try:
+        with open(p + "/Contents/Info.plist", "rb") as f: return str(plistlib.load(f).get("CFBundleShortVersionString") or "")
+    except (OSError, ValueError, plistlib.InvalidFileException): return None
+
+
 def old_apps(known, folders=("/Applications", HOME + "/Applications")):
     """Installed apps that are behind. Apps from the App Store are left to the App Store."""
     out = []
     for p in sorted(p for f in folders for p in glob.glob(f + "/*.app") + glob.glob(f + "/*/*.app")):
         hit = known.get(os.path.basename(p))
         if not hit or os.path.exists(p + "/Contents/_MASReceipt"): continue
-        try:
-            with open(p + "/Contents/Info.plist", "rb") as f: have = str(plistlib.load(f).get("CFBundleShortVersionString") or "")
-        except (OSError, ValueError, plistlib.InvalidFileException): continue
+        have = version(p)
+        if have is None: continue
         if older(have, hit[1]): out.append(dict(name=os.path.basename(p)[:-4], path=p, have=have, new=hit[1], token=hit[0], web=is_browser(p)))
     return out
 
@@ -360,7 +365,12 @@ class Updates:
         for t, c in casks.items():
             if not c["installed_versions"]: continue
             folder = [p for p in glob.glob(f"/opt/homebrew/Caskroom/{t}/*/*.app") + glob.glob(f"/usr/local/Caskroom/{t}/*/*.app") if os.path.exists(p)]
-            if t not in named and not folder and c["current_version"] != "latest": apps.append(dict(name=t, path="", have=str(c["installed_versions"][-1]).split(",")[0], new=c["current_version"].split(",")[0], token=t, web=False, brew=True))      # an app that updated itself is not behind, whatever Homebrew remembers
+            have, new = str(c["installed_versions"][-1]).split(",")[0], c["current_version"].split(",")[0]
+            if t in named or new == "latest" or any(os.path.exists(p + "/Contents/_MASReceipt") for p in folder): continue
+            if folder:          # an app that updated itself is not behind, whatever Homebrew remembers. The new version can have another file name, so the public list alone misses some
+                have = next((v for v in map(version, folder) if v), "")
+                if not older(have, new): continue
+            apps.append(dict(name=os.path.basename(folder[0])[:-4] if folder else t, path=folder[0] if folder else "", have=have, new=new, token=t, web=False, brew=True))
         fresh = {f"{x['name']} {x['new']}": (seen or {}).get(f"{x['name']} {x['new']}", 0 if seen is None or first and x in apps else now) for x in rows + apps}
         self.e.s.set("update_seen", fresh)
         for x in rows + apps: x["since"] = fresh[f"{x['name']} {x['new']}"]

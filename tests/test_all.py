@@ -1,7 +1,7 @@
 import struct, socket, time, types
 import csv, datetime, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, agents as AG, ports as PO, lastview as LW, flags as FL, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
+from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, agents as AG, ports as PO, lastview as LW, stopped as SD, flags as FL, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
 from macwatch.apps import Known, about, app_name, real_path, signer, team
 from macwatch.engine import Engine, LEARN, regular
 from macwatch.feeds import Feeds, parse, parse_hosts
@@ -10,7 +10,7 @@ from macwatch.store import Store, damaged
 import macwatch.engine as EN
 
 GEO = G.Geo()
-ME = dict(lat=51.51, lon=-0.13, label="Test", approx=False)
+ME = dict(lat=28.61, lon=77.21, label="Test", approx=False)
 
 
 def feeds(text="203.0.114.0/24 ; x\n"):
@@ -77,8 +77,8 @@ class Reading(unittest.TestCase):
 
     def test_little_snitch_columns(self):
         h = "date,direction,uid,ipAddress,remoteHostname,protocol,port,connectCount,denyCount,byteCountIn,byteCountOut,connectingExecutable,parentAppExecutable\n"
-        r = list(S.snitch_rows([h, "2026-12-28 10:00:00,out,501,8.8.8.8,dns.google,6,443,0,3,0,0,/usr/bin/curl,/Applications/Terminal.app/Contents/MacOS/Terminal\n", "junk\n"]))
-        self.assertEqual((len(r), r[0]["host"], r[0]["denied"], app_name(r[0]["path"])), (1, "dns.google", 3, "Terminal"))
+        r = list(S.snitch_rows([h, "2026-12-28 10:00:00,out,501,8.8.8.8,dns.google,6,443,0,3,0,0,/usr/bin/curl,/Applications/Warp.app/Contents/MacOS/stable\n", "junk\n"]))
+        self.assertEqual((len(r), r[0]["host"], r[0]["denied"], app_name(r[0]["path"])), (1, "dns.google", 3, "Warp"))
 
     def test_sensor(self):
         new, gone, act = S.sensor_changes('Active activity attributions changed to ["mic:us.zoom.xos"]', set()); self.assertEqual(new, ["mic:us.zoom.xos"])
@@ -954,7 +954,7 @@ class Small(unittest.TestCase):
                 with open(os.path.join(d, f"traffic-{n}.csv"), "w") as f: f.write(HEAD + "".join(map(row_, secs)) + "junk\n"); f.flush(); os.utime(f.name, (at(300),) * 2)
             look = lambda a, b: S.missed(a, b, d); e, _ = engine(at(200)); e.s.set("learn_until", 0)
             self.assertEqual(e.catch_up(at(0), at(200), look), 3); self.assertEqual([(r["minute"], r["n"]) for r in e.s.q("SELECT minute, SUM(conns) n FROM flows GROUP BY minute")], [(at(0), 1), (at(60), 2)])
-            self.assertEqual((e.catch_up(None, at(200), look), e.catch_up(at(180), at(200), look), e.catch_up(at(400), at(900), look)), (0, 0, 0))
+            self.assertEqual((e.catch_up(None, at(200), look), e.catch_up(at(180), at(200), look), e.catch_up(at(400), at(900), look)), (0, 0, 1))          # goes on after the last line it counted, so the one at 200 is not lost
     def test_micro_snitch_is_opened_once(self):
         import tempfile
         e, _ = engine(1_800_000_000); n = []; c = C.Check(e)
@@ -1319,7 +1319,7 @@ class SiteLog(unittest.TestCase):
 
     def test_days_and_groups(self):
         e, c, L = self.make([self.at(5, "a.apple.com"), self.at(6, "b.icloud.com"), self.at(7, "x.co.uk"), self.at(8, "a.x.co.uk"), self.at(86400, "slack.com"), self.at(8 * 86400, "old.com")]); L.tick(); v = L.view("phone", True)
-        self.assertEqual([(g["site"], g["n"]) for g in v["days"][0]["groups"]], [("Apple services", 2), ("x.co.uk", 2)]); self.assertEqual(len(v["days"]), 2); self.assertEqual(v["sites"], 2); self.assertEqual(e.s.q("SELECT 1 FROM phone_dns WHERE host='old.com'"), [])
+        self.assertEqual([(g["site"], g["n"]) for g in v["days"][0]["groups"]], [("Apple services", 2), ("x.co.uk", 2)]); self.assertEqual(len(v["days"]), 2); self.assertEqual((v["days"][0]["n"], v["days"][0]["sites"]), (4, 2)); self.assertEqual(v["sites"], 2); self.assertEqual(e.s.q("SELECT 1 FROM phone_dns WHERE host='old.com'"), [])
         self.assertEqual([(r["site"], r["app"], r["device"]) for r in V.search(e.s, "slack")], [("slack.com", "Looked up", "phone")]); e.s.x("UPDATE phone_dns SET last=1"); e.s.prune(); self.assertEqual(e.s.q("SELECT * FROM phone_dns"), []); self.assertIsNone(L.view("phone"))
 
     def test_month_total_outlives_the_week(self):
@@ -3782,6 +3782,134 @@ class LastViews(unittest.TestCase):
             p = os.path.join(d, "x"); LW.write(p, b"a" * 900); one = os.stat(p); LW.write(p, b"bb"); two = os.stat(p); self.assertEqual((one.st_ino, two.st_size, two.st_mode & 0o777), (two.st_ino, 2, 0o644))
 
 
+class Stopped(unittest.TestCase):
+    """What the firewall blocked, in the activity list."""
+    def setUp(self): self.now = int(time.time()); self.e, _ = engine(self.now); self.s = self.e.s
+    def flow(self, app, remote, host, denied, ago=60, bad=False):
+        self.s.x("INSERT OR IGNORE INTO remotes(remote, ip, near) VALUES(?,?,0)", remote, remote); self.s.x("INSERT INTO flows VALUES(?,?,?,443,'tcp',0,0,0,?)", self.now - ago, app, remote, denied)
+        if denied: self.s.x("INSERT INTO stops VALUES(?,?,?,?,?,NULL)", self.now - ago, app, remote, host, denied)
+        if host: self.s.x("INSERT OR IGNORE INTO hosts VALUES(?,?,?,?)", app, remote, host, self.now)
+        if bad: self.s.x("INSERT INTO marks VALUES(?,?,?,?,?)", app, remote, host, "L", self.now)
+    def lines(self, *a): return [(x["kind"], x["text"]) for x in V.log(self.s, *a)]
+    def test_one_line_for_each_app_and_site(self):
+        self.s.event("sensor", "Weather used your location", self.now - 30); self.flow("claude", "1.1.1.1", "a.example", 3, 600); self.flow("claude", "1.1.1.2", "a.example", 4, 120); self.flow("Safari", "2.2.2.2", "", 1, 300); self.flow("Mail", "3.3.3.3", "ok.example", 0); self.flow("at.obdev.littlesnitch.networking", "4.4.4.4", "l.example", 2, 900)
+        self.assertEqual(self.lines(), [("sensor", "Weather used your location"), ("blocked", "claude was blocked from a.example (7 times)"), ("blocked", "Safari was blocked from 2.2.2.2"), ("blocked", "Little Snitch was blocked from l.example (2 times)")])
+    def test_a_quiet_app_that_was_blocked_gets_a_light(self):
+        self.flow("Quiet", "1.1.1.1", "a.example", 2, 120); self.flow("Older", "1.1.1.2", "b.example", 9, 600); self.flow("Gone", "1.1.1.3", "c.example", 9, 1200); self.e.devices = D.Devices(self.e, lambda: None)
+        for i in range(9): self.s.x("INSERT INTO flows VALUES(?,?,'1.1.1.1',443,'tcp',?,5,1,0)", self.now - 60, f"Busy {i}", 10 ** 6)
+        self.assertEqual(V.state(self.e)["stopped"], [dict(app="Quiet", d=2, bad=0), dict(app="Older", d=9, bad=0)]); self.s.x("INSERT INTO marks VALUES('Evil','6.6.6.6','bad.example','L',?)", self.now); self.assertEqual(V.state(self.e)["stopped"][0], dict(app="Evil", d=0, bad=1))      # malware that was not blocked is red too
+    def test_malware_is_not_said_twice_and_old_ones_leave(self):
+        self.flow("App", "6.6.6.6", "bad.example", 5, bad=True); self.flow("App", "7.7.7.7", "old.example", 5, 2 * 86400); self.assertEqual(self.lines(), []); day = self.now - 3 * 86400; self.assertEqual(self.lines(40, day, day + 2 * 86400), [("blocked", "App was blocked from old.example (5 times)")])
+    def test_an_ad_blocker_cannot_fill_the_list(self):
+        for i in range(40): self.flow("Safari", f"9.9.9.{i}", f"ad{i}.example", 9, 60 + i * 60); self.s.event("look", f"Event {i}", self.now - i * 60)
+        L = self.lines(); self.assertEqual(sum(k == "blocked" for k, _ in L), 8); self.assertEqual(len(L), 48)
+
+
+class Unblocking(unittest.TestCase):
+    """The Blocked list on the board."""
+    def setUp(self): self.now = int(time.time()) // 60 * 60; self.e, self.c = engine(self.now); self.s = self.e.s
+    def go(self, ago, *rows): self.e.sample([row(a, ip, host=h, **k) for a, ip, h, k in rows], self.now - ago)
+    def list(self): return [(r["app"], r["site"], r["n"], r["open"]) for r in SD.view(self.e)]
+    def test_list(self):
+        no = lambda n: dict(denied=n, conns=0, bin=0, bout=0); self.go(31 * 86400, ("Old", "9.9.3.3", "o.example", no(1))); self.go(900, ("Mail", "9.9.2.2", "", no(1))); self.go(600, ("claude", "9.9.1.1", "A.example", no(3))); self.go(300, ("claude", "9.9.1.2", "a.example", no(4)), ("Fine", "9.9.4.4", "f.example", dict(bin=99)))
+        self.assertEqual(self.list(), [("claude", "a.example", 7, None), ("Mail", "9.9.2.2", 1, None)]); self.go(200, ("claude", "9.9.1.9", "a.example", dict(bin=500, conns=0))); self.assertEqual(self.list()[0][3], None)      # an older connection that is still open proves nothing
+        self.go(110, ("claude", "9.9.1.9", "a.example", dict(bin=0, conns=1))); self.assertEqual(self.list()[0][3], None); self.go(100, ("claude", "9.9.1.9", "a.example", dict(bin=500, conns=0))); self.assertEqual(self.list()[0][3], self.now - 100); self.go(60, ("claude", "9.9.1.1", "a.example", no(1))); self.assertEqual(self.list()[0][2:], (8, None))      # reachable again, also from another address, then blocked again
+        self.e.feeds.match = lambda ip, host="": dict(what="Bad", list="L", sure=True) if host == "a.example" else None; self.assertEqual([r["listed"] for r in SD.view(self.e)], [dict(what="Bad", list="L", sure=True), None])
+    def test_two_sites_on_one_address(self):
+        self.go(300, ("claude", "9.9.1.1", "www.a.example", dict(denied=9, conns=0, bin=0, bout=0)), ("claude", "9.9.1.1", "a.example", dict(bin=900, conns=1))); self.go(120, ("claude", "9.9.1.1", "a.example", dict(bin=900, conns=1)))
+        self.assertEqual(self.list(), [("claude", "www.a.example", 9, None)]); self.assertEqual([x["text"] for x in V.log(self.s) if x["kind"] == "blocked"], ["claude was blocked from www.a.example (9 times)"])
+        self.e.halts = None; self.go(60, ("claude", "9.9.1.1", "www.a.example", dict(bin=900, conns=1))); self.assertEqual(self.list()[0][3], self.now - 60)      # also after a restart
+    def test_older_blocks_are_taken_over_once(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup); p = os.path.join(d.name, "a.db"); s = Store(p); s.x("INSERT INTO flows VALUES(60,'App','1.1.1.1',443,'tcp',0,0,0,2)"); s.x("INSERT INTO flows VALUES(60,'App','1.1.1.1',443,'udp',0,0,0,3)"); s.x("INSERT INTO hosts VALUES('App','1.1.1.1','a.example',60)"); s.x("DELETE FROM meta WHERE k='stops'"); s.db.close()
+        for _ in range(2): s = Store(p); self.assertEqual([tuple(r.values()) for r in s.q("SELECT * FROM stops")], [(60, "App", "1.1.1.1", "a.example", 5, None)]); s.x("DELETE FROM flows"); s.db.close()
+class Numbers(unittest.TestCase):
+    """What the page says must be what was recorded, also when sites share an address, lists are long or the clocks change."""
+    def setUp(self): self.now = max(int(time.time()), TR.midnight() + 7200); self.e, self.c = engine(self.now); self.s = self.e.s
+    def test_amounts_belong_to_the_site_that_was_asked_for(self):
+        s = "/Applications/App.app/Contents/MacOS/x"; one = lambda h, o, i, **k: row("App", "9.9.1.1", path=s, host=h, bout=o, bin=i, **k)
+        self.e.sample([one("a.example", 100, 900), one("www.b.example", 7, 3, denied=2), one("", 1, 1)], self.now - 3600); self.e.sample([one("b.example", 10, 10, tool="/opt/bin/curl")], self.now - 60)
+        got = {(x["tool"], x["site"]): (x["o"], x["i"], x["d"], x["first"]) for x in TR.sites(self.e, "App", TR.midnight())}; org = [k for k in got if k[1] not in ("a.example", "b.example")]
+        self.assertEqual((got[("", "a.example")][:3], got[("", "b.example")][:3], got[("curl", "b.example")][:3], len(org)), ((100, 900, 0), (7, 3, 2), (10, 10, 0), 1)); self.assertEqual(got[org[0]][:2], (1, 1))      # no name, and two sites live there: only the owner is certain
+        self.assertEqual((sum(x[0] for x in got.values()), sum(x[1] for x in got.values())), tuple(self.s.q("SELECT SUM(bout) o, SUM(bin) i FROM flows")[0].values())); self.e.sample([row("App", "9.9.1.2", path=s, host="c.example", bout=5, bin=0), row("App", "9.9.1.2", path=s, bout=5, bin=0)], self.now)
+        self.assertEqual([x["o"] for x in TR.sites(self.e, "App", TR.midnight()) if x["site"] == "c.example"], [10])          # a single site at that address: it must be that one
+    def test_older_amounts_are_taken_over_once(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup); p = os.path.join(d.name, "a.db"); s = Store(p); s.x("INSERT INTO flows VALUES(960,'App','1.1.1.1',443,'tcp',5,6,1,2)"); s.x("INSERT INTO flows VALUES(1020,'App','1.1.1.1',443,'udp',1,1,1,0)"); s.x("INSERT INTO hosts VALUES('App','1.1.1.1','a.example',60)"); s.x("DELETE FROM meta WHERE k='parts'"); s.db.close()
+        for _ in range(2): s = Store(p); self.assertEqual([tuple(r.values()) for r in s.q("SELECT * FROM parts")], [("App", 900, "1.1.1.1", 443, "a.example", "", 6, 7, 2, 960, 1020)]); s.x("DELETE FROM flows"); s.db.close()
+    def test_long_lists_are_counted_in_full(self):
+        self.e.sample([row(f"App {i}", f"9.{i // 200 + 1}.{i % 200}.1", path=f"/Applications/A{i}.app/Contents/MacOS/x", host=f"s{i}.example", denied=1, conns=0, bin=0, bout=0) for i in range(230)] + [row("Wide", f"8.8.{i}.1", path="/Applications/W.app/Contents/MacOS/x", bout=9) for i in range(3)], self.now)
+        b = SD.board(self.e, ""); self.assertEqual((len(b["rows"]), b["pairs"], b["n"], b["sites"]), (200, 230, 230, 230)); a = V.api(self.e, "/api/apps", {}); self.assertEqual(len(a), 231); self.assertTrue(all(x["more"] == 0 and x["places"] for x in a))
+        for i in range(260): self.s.x("INSERT INTO findings(ts,last,kind,level,app,value,remote,why,status) VALUES(1,1,'k','look',?,'v','','w','done')", f"f{i}")
+        self.assertGreaterEqual(len(V.api(self.e, "/api/findings", {})), 260)
+    def test_a_finding_names_the_site_of_its_moment(self):
+        x = lambda h: [row("App", "9.9.1.1", path="/Applications/App.app/Contents/MacOS/x", host=h)]; self.e.sample(x("a.example"), self.now - 5000); self.e.finding(self.now - 5000, "first-company", "look", "App", "Org", "9.9.1.1", "why"); self.e.sample(x("z.example"), self.now)
+        self.assertEqual([f["host"] for f in V.api(self.e, "/api/findings", {}) if f["kind"] == "first-company" and f["value"] == "Org"], ["a.example"])
+    def test_a_restart_counts_every_second_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            t0 = S.when("2027-01-15T08:00:00Z"); at = lambda s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + s))
+            with open(d + "/traffic-1.csv", "w") as f: f.write(HEAD + "".join(line("8.8.8.8", at(s), 1) for s in (10, 20, 30, 40, 50)))
+            os.utime(d + "/traffic-1.csv", (t0 + 60,) * 2)
+            e, _ = engine(t0 + 45); e.s.set("snitch_upto", t0 + 20); e.s.set("snitch_seen", True); start = t0 + 40; self.assertEqual(e.catch_up(t0 + 25, start, lambda a, b: S.missed(a, b, d)), 1)      # the line at 30
+            e.nettop_sample([dict(pid=1, short="x", ip="8.8.8.8", host="", port=443, proto="tcp", bin=9, bout=9, conns=1, denied=0, rtt=None)]); self.assertEqual(e.s.q("SELECT SUM(bout) o FROM flows")[0]["o"], 1)      # macOS's own count waits
+            stop = threading.Event(); got = []
+            def take(rows, **k): e.snitch_sample(rows, **k); got.extend(rows); len(got) >= 2 and stop.set()
+            w = threading.Thread(target=S.snitch, args=(take, stop, d, .01, start), daemon=True); w.start(); w.join(5); self.assertEqual((e.s.q("SELECT SUM(bout) o FROM flows")[0]["o"], e.held, e.s.get("snitch_upto")), (3, [], t0 + 50))      # 40 and 50 follow, and nothing twice
+    def test_an_app_whose_new_version_has_another_name(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup); import plistlib
+        for n, v in (("Old 1", "1.6"), ("Fresh", "3.0")):
+            os.makedirs(f"{d.name}/{n}.app/Contents")
+            with open(f"{d.name}/{n}.app/Contents/Info.plist", "wb") as f: plistlib.dump(dict(CFBundleShortVersionString=v), f)
+        real, real_tool = U.glob.glob, U.tool; U.tool = lambda n: "/x/" + n; U.glob.glob = lambda p, **k: [f"{d.name}/Old 1.app"] if "Caskroom/old/" in p else [f"{d.name}/Fresh.app"] if "Caskroom/fresh/" in p else []; cask = lambda n: dict(name=n, installed_versions=["1.0"], current_version="2.4,9")
+        try: u = U.Updates(self.e); u.light(lambda *a, **k: (0, json.dumps(dict(formulae=[], casks=[cask("old"), cask("fresh"), cask("bare")])), ""), lambda w: {} if w == "jumps" else [])
+        finally: U.glob.glob, U.tool = real, real_tool
+        self.assertEqual([(a["name"], a["have"], a["new"]) for a in u.state["apps"]], [("bare", "1.0", "2.4"), ("Old 1", "1.6", "2.4")])
+    def test_days_with_a_clock_change(self):
+        old = os.environ.get("TZ"); self.addCleanup(lambda: (os.environ.pop("TZ", 0) if old is None else os.environ.update(TZ=old), time.tzset())); os.environ["TZ"] = "Europe/Berlin"; time.tzset()
+        a = int(datetime.datetime(2026, 10, 25).timestamp()); b = int(datetime.datetime(2026, 3, 29).timestamp()); self.assertEqual((V.day_end(a) - a, V.day_end(b) - b), (25 * 3600, 23 * 3600))
+        self.s.x("INSERT INTO flows VALUES(?,'Late','r',443,'tcp',7,1,1,0)", a + 24 * 3600 + 1800); self.assertEqual([x["o"] for x in V.one_day(self.e, a)["apps"]], [7]); self.assertEqual(V.one_day(self.e, V.day_end(a))["apps"], [])
+
+
+class Everybody(unittest.TestCase):
+    """However many apps connect at once, each of them can be seen."""
+    def test_fifty_apps(self):
+        now = max(int(time.time()), TR.midnight() + 120); e, c = engine(now); e.s.set("learn_until", now + 10 ** 6); e.devices = D.Devices(e, lambda: None); names = {f"App {i:02d}" for i in range(50)}
+        e.sample([row(n, f"9.9.{i}.1", path=f"/Applications/{n}.app/Contents/MacOS/x", bin=1000 + i, bout=10) for i, n in enumerate(sorted(names))], now); s = V.state(e); self.assertEqual({a["app"] for a in s["recent"] + s["others"]}, names); self.assertEqual(len(s["recent"]), 6)
+        order = TR.view(e)["order"]; seen = [a["app"] for a in TR.view(e)["apps"]]; self.assertEqual(seen, order[:9])
+        for i in range(9, 50, 9):
+            e.sample([row(n, f"9.9.{k}.1", path=f"/Applications/{n}.app/Contents/MacOS/x", bin=(k * 7919 + i) % 5000 * 1000) for k, n in enumerate(sorted(names))], now); seen += [a["app"] for a in TR.view(e, pick=order[i:i + 9])["apps"]]      # the amounts change all the time
+        self.assertEqual(TR.view(e, pick=["Nobody"])["apps"], [])
+        self.assertEqual((len(seen), set(seen)), (50, names))      # nobody twice, nobody missing
+        e.s.x("INSERT INTO flows VALUES(?,'Quiet','x',443,'tcp',0,0,0,3)", now); e.finding(now, "tester", "look", "App 03", "", "", "why"); self.assertEqual(TR.view(e)["order"][:2], ["Quiet", "App 03"])      # blocked first, then open cards, then the busiest
+
+
+class Kin(unittest.TestCase):
+    """Addresses nobody timed: near you when the same site of the same owner is proven to be."""
+    def setUp(self):
+        self.now = int(time.time()); self.e, self.c = engine(self.now); self.s = self.e.s
+    def far(self, ip, host, rtt=None, asn=13335, lat=40.7, lon=-74.0, **k):
+        old = self.e.geo.lookup; g = dict(cc="US", region="", city="Newark", lat=lat, lon=lon, asn=asn, org="Shared"); self.e.geo = type("G", (), dict(lookup=lambda s, i: dict(g)))()
+        try: self.e.sample([row("App", ip, host=host, rtt=rtt, **k)], self.now)
+        finally: self.e.geo = GEO
+        return self.s.q("SELECT near FROM remotes WHERE remote=?", ip)[0]["near"]
+    def test_a_blocked_address_follows_its_proven_sibling(self):
+        self.assertEqual(self.far("9.9.0.1", "a.example", denied=1), 0); self.assertEqual(self.far("9.9.0.2", "a.example", rtt=8), 1); self.c[0] += 700; self.assertEqual(self.far("9.9.0.1", "A.example", denied=1), 1); self.assertEqual(self.far("9.9.0.3", "a.example"), 1)
+        self.assertEqual((self.far("9.9.0.4", "a.example", asn=5), self.far("9.9.0.5", "b.example"), self.far("9.9.0.6", "")), (0, 0, 0)); self.assertEqual(self.far("9.9.0.3", "a.example", rtt=230), 0)      # another owner, another site, no name. And its own timing wins
+        self.assertEqual(self.far("9.9.0.7", "c.example"), 0); self.assertEqual(self.far("9.9.0.8", "c.example"), 0)          # a guess never proves another guess
+    def test_older_places_are_corrected_once(self):
+        self.far("9.9.0.1", "a.example"); self.far("9.9.0.9", "z.example"); self.far("9.9.0.2", "a.example", rtt=8); self.e.hush(); self.assertEqual([r["near"] for r in self.s.q("SELECT near FROM remotes ORDER BY remote")], [1, 1, 0])
+
+
+class MacFirewall(unittest.TestCase):
+    """The Mac's own firewall: which apps nobody can connect to, and every change of that."""
+    SAID = {"--getglobalstate": "Firewall is enabled. (State = 1)", "--getblockall": "Firewall has block all state set to disabled.", "--listapps": "Total number of apps = 2 \n1 : /usr/libexec/remoted \n             (Allow incoming connections)\n2 : /Applications/My App.app \n             (Block incoming connections)\n"}
+    def run_(self, **k): said = {**self.SAID, **{"--" + a: b for a, b in k.items()}}; return lambda c, **_: type("R", (), dict(returncode=0, stdout=said[c[1]]))
+    def test_read(self):
+        self.assertEqual(SD.mac(self.run_()), dict(on=True, all=False, apps=["/Applications/My App.app"])); self.assertEqual(SD.mac(self.run_(getglobalstate="Firewall is disabled. (State = 0)", getblockall="Firewall has block all state set to enabled."))["on"], False); self.assertTrue(SD.mac(self.run_(getblockall="Firewall has block all state set to enabled."))["all"])
+        self.assertIsNone(SD.mac(self.run_(getglobalstate="?"))); self.assertIsNone(SD.mac(lambda *a, **k: (_ for _ in ()).throw(OSError())))
+    def test_changes_are_logged(self):
+        e, _ = engine(int(time.time())); one = dict(on=True, all=False, apps=["/Applications/A.app"]); SD.follow(e, lambda: one); SD.follow(e, lambda: None); SD.follow(e, lambda: one); self.assertEqual(V.log(e.s), []); SD.follow(e, lambda: dict(on=True, all=True, apps=["/Applications/B.app"]))
+        self.assertEqual(sorted((x["kind"], x["text"]) for x in V.log(e.s)), [("blocked", "The Mac's firewall now blocks all incoming connections"), ("blocked", "The Mac's firewall now blocks other devices from B"), ("look", "The Mac's firewall lets other devices reach A again")]); self.assertEqual(SD.board(e, "")["mac"]["apps"], [dict(name="B", path="/Applications/B.app")])
+
+
 class Simulators(unittest.TestCase):
     """Apple's own programs in the iOS Simulator: one card. Everything that only looks like them: its own."""
     REAL = "iOSSimulator.RuntimeRoot/usr/libexec/"
@@ -3953,6 +4081,8 @@ class Door(unittest.TestCase):
                 self.assertEqual([self.ask("/api/lastview", dict(on=True)), self.ask("/api/lastview", dict(on=True), Cookie="", **j), self.ask("/api/lastview", dict(on=True), **dict(j, Origin="https://evil.example"))], [403, 401, 403]); self.assertEqual(os.listdir(d), [])
                 self.assertEqual(self.ask("/api/lastview", dict(on=True), **j), 200); self.assertEqual(os.listdir(d), ["Mac Watcher"]); self.assertEqual(self.ask("/api/lastview", dict(on=False), **j), 200); self.assertEqual(os.listdir(d), [])
             finally: self.e.lastview = None
+    def test_blocked_list_changes_nothing(self):
+        j = dict(X_Mac_Watch="1", Origin="http://127.0.0.1:18787"); self.assertEqual([self.ask("/api/blocked"), self.ask("/api/blocked", Cookie=""), self.ask("/api/unblock", dict(app="a", site="b.example"), **j)], [200, 401, 400])
     def test_ports_only_from_this_macs_page(self):
         j = dict(X_Mac_Watch="1", Origin="http://127.0.0.1:18787"); self.assertEqual(self.ask("/api/ports"), 200); self.assertEqual(self.ask("/api/ports", Cookie=""), 401); b = dict(pid=1, port=22, since=0)
         self.assertEqual([self.ask("/api/port", b, **j), self.ask("/api/port", dict(pid="1", port=22), **j), self.ask("/api/port", [], **j), self.ask("/api/port", b), self.ask("/api/port", b, **dict(j, Origin="https://evil.example")), self.ask("/api/port", b, Cookie="", **j)], [200, 400, 400, 403, 403, 401])

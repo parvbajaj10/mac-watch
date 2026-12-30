@@ -230,6 +230,11 @@ class Tail:
         return data[:cut].decode("utf-8", "replace").splitlines(True)
 
 
+def young(line, since):
+    try: return when(line.split(",", 1)[0].strip('"')) >= since
+    except ValueError: return False
+
+
 def newest(folder):
     """By the moment the file was made: names hold local time, which jumps back when travelling."""
     at = []
@@ -254,8 +259,9 @@ def missed(since, until, folder=SNITCH_DIR):
     return sorted(out.items())
 
 
-def snitch(on_sample, stop, folder=SNITCH_DIR, every=2):
+def snitch(on_sample, stop, folder=SNITCH_DIR, every=2, since=None):
     """Follows the newest file the admin helper writes. Does nothing if the helper is not installed.
+    since: the newest file is counted from this moment on. What came before was caught up already.
     on_sample is called only when Little Snitch wrote something: silence is told apart from 'nothing happened' elsewhere."""
     current = tail = header = None
     while not stop.wait(every):
@@ -271,8 +277,9 @@ def snitch(on_sample, stop, folder=SNITCH_DIR, every=2):
             got = tail.lines()
             if header is None:
                 if not got: continue                # the file was made a moment ago and its first line is not there yet
-                header, got = got[0], [] if first else got[1:]
+                header, got = got[0], got[1:]
                 on_sample([], fresh=not first)
+                if first: got = [] if since is None else [l for l in got if young(l, since)]
             if got: on_sample(list(snitch_rows([header] + got)))
         except (OSError, ValueError):
             current = tail = header = None

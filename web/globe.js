@@ -49,7 +49,7 @@ void main(){ float back=-q.x; if(back<-.03||back>.45) discard;
   vec3 e=vec3(0,0,uDist), d=normalize(w-e); float b=dot(-e,d); vec3 n=e+d*b; if(dot(n,n)<1.&&distance(w,e)>b) discard;      // behind the globe
   float tail=step(0.,back)*pow(1.-max(back,0.)/.45,1.5), y=abs(q.y), bead=smoothstep(.5,.2,abs(fract(back*len*30.)-.5));
   float core=1.35*smoothstep(.34,.12,y)*mix(bead,1.,smoothstep(.02,.0,back)), glow=exp(-y*y*6.)*.30*smoothstep(1.,.75,y), head=exp(-back*back*3600.*len*len)*exp(-y*y*5.)*1.5;
-  o=vec4((col.rgb*(core*tail+glow*tail*tail)+mix(col.rgb,vec3(1),.75)*head)*col.a,0.); }`];
+  o=vec4((col.rgb*(core*tail+glow*tail*tail)+mix(col.rgb,vec3(1),col.g<.5?.3:.75)*head)*col.a,0.); }`];
 // Rings: city markers, landing ripples and soft lights. They lie flat on the surface or face the viewer.
 const RING = [HEAD + `in vec2 g; in vec3 a; in vec4 c; in vec4 k; out vec2 q; out vec4 col; flat out float kind; uniform float uAspect;
 void main(){ q=g; col=c; kind=k.w; float age=k.y>0.?(uTime-k.x)/k.y:0.; if(age<0.||age>1.){ gl_Position=vec4(2,2,2,1); return; }
@@ -85,8 +85,8 @@ export class Globe {
     this.c = canvas; const gl = this.gl = canvas.getContext("webgl2", { antialias: true, alpha: false, powerPreference: "high-performance" });
     if (!gl) throw new Error("This browser has no WebGL2");
     canvas.addEventListener("webglcontextlost", e => e.preventDefault()); canvas.addEventListener("webglcontextrestored", () => location.reload());
-    this.home = { lat: 20, lon: 78 }; this.lon = 78; this.lat = 18; this.vx = 0; this.vy = 0; this.zoom = 1; this.zoomTo = 1;
-    this.arcs = []; this.rings = []; this.sats = []; this.crew = []; this.t0 = performance.now(); this.frames = []; this.dirty = true;
+    this.home = { lat: 20, lon: 0 }; this.lon = 0; this.lat = 18; this.vx = 0; this.vy = 0; this.zoom = 1; this.zoomTo = 1;
+    this.spin = this.vs = 0; this.arcs = []; this.rings = []; this.sats = []; this.crew = []; this.t0 = performance.now(); this.frames = []; this.dirty = true;
     this.still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.P = Object.fromEntries(Object.entries({ SPHERE, DOTS, ARC, RING, ORBIT, MESH, BEAM }).map(([k, s]) => [k, this.program(...s)]));
     this.quad = this.buffer(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
@@ -133,6 +133,12 @@ export class Globe {
     this.fit = room / (this.h / 2 * .86 / Math.tan(FOV / 2) / Math.sqrt(DIST * DIST - 1));
   }
   // Same maths as the shaders, so labels sit exactly on their dots.
+  // How far a point is from the ring, and at which angle of it. near: only look around this angle, so the front never jumps to the back.
+  onring(x, y, near) {
+    if (!this.ring) return null; const { U, V } = this.ring; let best = null; const from = near == null ? 0 : near - .7, n = near == null ? 120 : 70, step = near == null ? Math.PI * 2 / n : 1.4 / n;
+    for (let i = 0; i <= n; i++) { const a = from + i * step, p = [0, 1, 2].map(j => U[j] * Math.cos(a) + V[j] * Math.sin(a)); if (near == null && this.hidden(p)) continue; const [q, r] = this.screen(p), d = Math.hypot(q - x, r - y); if (!best || d < best[0]) best = [d, a]; }
+    return best;
+  }
   rot(v) { const m = this.m; return [m[0] * v[0] + m[3] * v[1] + m[6] * v[2], m[1] * v[0] + m[4] * v[1] + m[7] * v[2], m[2] * v[0] + m[5] * v[1] + m[8] * v[2]]; }
   screen(v) { const w = DIST - v[2]; return [(v[0] * this.sx / w * .5 + .5) * this.w, (.5 - v[1] * this.sy / w * .5) * this.h + (this.shift || 0)]; }
   facing(v) { const e = [-v[0], -v[1], DIST - v[2]], l = Math.hypot(...e); return dot(v, e) / l; }
@@ -144,7 +150,12 @@ export class Globe {
   }
   input() {
     let last = null, gap = 0; const c = this.c, down = new Map(), spread = () => { const [a, b] = [...down.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
-    c.addEventListener("pointerdown", e => { down.set(e.pointerId, [e.clientX, e.clientY]); if (down.size === 2) gap = spread(); last = [e.clientX, e.clientY, e.timeStamp]; c.setPointerCapture(e.pointerId); c.classList.add("drag"); this.vx = this.vy = 0; this.held = true; });
+    // The ring of small lights can be taken anywhere and turned, with the same swing as the globe. It turns by itself again afterwards.
+    let hold = null; const grab = e => { const n = !this.off && this.onring(e.clientX, e.clientY); return n && n[0] < (e.pointerType === "mouse" ? 13 : 22) ? n[1] : null; };
+    c.addEventListener("pointerdown", e => { const a = down.size ? null : grab(e); if (a == null) return; hold = { id: e.pointerId, a, t: e.timeStamp }; this.turning = true; this.vs = 0; c.setPointerCapture(e.pointerId); c.classList.add("drag"); });
+    c.addEventListener("pointermove", e => { if (!hold) { if (e.pointerType === "mouse" && !down.size) this.ringlit = grab(e) != null; return; } if (e.pointerId !== hold.id) return; const n = this.onring(e.clientX, e.clientY, hold.a), d = Math.atan2(Math.sin(n[1] - hold.a), Math.cos(n[1] - hold.a)), dt = Math.max(e.timeStamp - hold.t, 1) / 1000; this.spin += d; this.vs = Math.max(-9, Math.min(9, d / dt * .5 + this.vs * .5)); hold.a = n[1]; hold.t = e.timeStamp; });
+    const free = e => { if (!hold || e.pointerId !== hold.id) return; if (e.timeStamp - hold.t > 90) this.vs = 0; hold = null; this.turning = false; c.classList.remove("drag"); }; c.addEventListener("pointerup", free); c.addEventListener("pointercancel", free); c.addEventListener("pointerleave", () => this.ringlit = false);
+    c.addEventListener("pointerdown", e => { if (hold) return; down.set(e.pointerId, [e.clientX, e.clientY]); if (down.size === 2) gap = spread(); last = [e.clientX, e.clientY, e.timeStamp]; c.setPointerCapture(e.pointerId); c.classList.add("drag"); this.vx = this.vy = 0; this.held = true; });
     c.addEventListener("pointermove", e => { if (down.has(e.pointerId)) down.set(e.pointerId, [e.clientX, e.clientY]); if (down.size === 2) { const g = spread(); this.zoomTo = this.zoom = Math.max(.7, Math.min(3, this.zoom * g / (gap || g))); gap = g; last = null; return; } if (!last) return; const k = .22 / this.zoom, dx = (e.clientX - last[0]) * k, dy = (e.clientY - last[1]) * k, dt = Math.max(e.timeStamp - last[2], 1) / 1000; this.lon -= dx; this.lat = Math.max(-75, Math.min(75, this.lat + dy)); this.vx = -dx / dt * .6 + this.vx * .4; this.vy = dy / dt * .6 + this.vy * .4; last = [e.clientX, e.clientY, e.timeStamp]; });
     const up = e => { down.delete(e.pointerId); last = null; this.held = false; this.touched = this.now(); c.classList.remove("drag"); }; c.addEventListener("pointerup", up); c.addEventListener("pointercancel", up);
     c.addEventListener("wheel", e => { e.preventDefault(); this.zoomTo = Math.max(.7, Math.min(3, this.zoomTo * Math.exp(-e.deltaY * .0015))); }, { passive: false });
@@ -158,9 +169,9 @@ export class Globe {
     this.ripple(to, color, t + life / 1.45, .035 + .02 * width); if (color !== GREEN || this.hits.length < 8) this.hit(to, color, t + life / 1.45, POWER.get(color) || 1);
   }
   // Traffic that stays near home has no known landing point, so it is drawn between the app's light and home.
-  link(sat, up, { color = GREEN, delay = 0, width = 1, bright = 1 } = {}) {
+  link(sat, up, { color = GREEN, flash = color, delay = 0, width = 1, bright = 1 } = {}) {
     if (!sat.v || !this.m || this.arcs.length >= this.max) return; sat.beam = 1.4; sat.glow = color; const m = this.m, p = sat.v, s = [0, 3, 6].map(i => m[i] * p[0] + m[i + 1] * p[1] + m[i + 2] * p[2]), h = vec(this.home.lat, this.home.lon), t = this.now() + delay, life = 2;
-    this.arcs.push({ a: up ? s : h, b: up ? h : s, color, t, life, lift: .05, width, bright }); if (up) this.ripple(this.home, color, t + life / 1.45, .04); if (color === AMBER || color === RED) this.hit(this.home, color, t + (up ? life / 1.45 : 0), POWER.get(color));
+    this.arcs.push({ a: up ? s : h, b: up ? h : s, color, t, life, lift: .05, width, bright }); if (up) this.ripple(this.home, flash, t + life / 1.45, .04); if (flash === AMBER || flash === RED || up && this.hits.length < 6) this.hit(this.home, flash, t + (up ? life / 1.45 : 0), POWER.get(flash) || 1);      // flash: what the shield shows
   }
   ripple(p, color, at = this.now(), r = .05) { if (this.rings.length < 380) this.rings.push({ a: vec(p.lat, p.lon), color, t: at, life: 1.3, r }); }
   draw(ms) {
@@ -188,9 +199,15 @@ export class Globe {
       P = this.P.MESH; use(P); g.uniform4fv(P.u["uHit[0]"], a); g.uniform4fv(P.u["uCol[0]"], c); g.bindBuffer(g.ARRAY_BUFFER, this.net); attr(P, "p", 3, 3, 0); g.drawArrays(g.LINES, 0, this.netN); }
     // app orbits
     P = this.P.ORBIT; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.orb); attr(P, "t", 1, 1, 0);
-    const lights = []; this.sats.forEach((s, i) => { const r = this.fit && this.tight ? 1.07 + i * .02 : this.fit ? 1.23 + i * .02 : 1.26 + i * .05, tilt = [.55, -.6, 1.05, -1.1, .85][i % 5], u = [r, 0, 0], v = [0, r * Math.sin(tilt), r * Math.cos(tilt)], yaw = i * 1.3, cy = Math.cos(yaw), sy = Math.sin(yaw), Y = q => [q[0] * cy + q[2] * sy, q[1], -q[0] * sy + q[2] * cy], U = Y(u), V = Y(v);
+    const lights = [], TURN = Math.PI * 2, crowd = this.sats.filter(s => s.small); this.sats.filter(s => !s.small).forEach((s, i) => { const r = this.fit && this.tight ? 1.07 + i * .02 : this.fit ? 1.23 + i * .02 : 1.26 + i * .05, tilt = [.55, -.6, 1.05, -1.1, .85][i % 5], u = [r, 0, 0], v = [0, r * Math.sin(tilt), r * Math.cos(tilt)], yaw = i * 1.3, cy = Math.cos(yaw), sy = Math.sin(yaw), Y = q => [q[0] * cy + q[2] * sy, q[1], -q[0] * sy + q[2] * cy], U = Y(u), V = Y(v);
       g.uniform3fv(P.u.uU, U); g.uniform3fv(P.u.uV, V); g.drawArrays(g.LINE_STRIP, 0, 201);
       const an = (this.still ? 0 : T * (.075 - i * .008)) + i * 2.1, p = [0, 1, 2].map(j => U[j] * Math.cos(an) + V[j] * Math.sin(an)); s.v = p; s.shown = !this.hidden(p); if (s.shown) lights.push({ p, s }); });
+    // Every other active app is a small light on one shared ring, evenly spaced. When one comes or goes the rest glide to their new place.
+    if (crowd.length) { const r = this.fit && this.tight ? 1.15 : this.fit ? 1.37 : 1.54, tilt = .3, yaw = .5, U = [r * Math.cos(yaw), 0, -r * Math.sin(yaw)], V = [r * Math.cos(tilt) * Math.sin(yaw), r * Math.sin(tilt), r * Math.cos(tilt) * Math.cos(yaw)], ease = this.still ? 1 : 1 - Math.exp(-dt * 2); this.ring = { U, V }; if (!this.turning) { this.spin += ((this.still ? 0 : .045) + this.vs) * dt; this.vs *= Math.exp(-dt * 1.9); }
+      g.uniform3fv(P.u.uU, U); g.uniform3fv(P.u.uV, V); for (let i = this.turning || this.ringlit ? 4 : 1; i > 0; i--) g.drawArrays(g.LINE_STRIP, 0, 201);      // it lights up when you can take it
+      const hot = crowd.filter(s => s.hot), calm = crowd.filter(s => !s.hot), slots = hot.map((_, i) => Math.floor(i * crowd.length / hot.length)), row = Array(crowd.length); hot.forEach((s, i) => row[slots[i]] = s); for (let i = 0, k = 0; i < row.length; i++) row[i] ||= calm[k++];      // red ones are spread out, so each has room for its name
+      row.forEach((s, i) => { const goal = i / crowd.length * TURN; s.q = s.q === undefined ? goal : s.q + Math.atan2(Math.sin(goal - s.q), Math.cos(goal - s.q)) * ease; const an = s.q + this.spin, p = [0, 1, 2].map(j => U[j] * Math.cos(an) + V[j] * Math.sin(an)); s.v = p; s.shown = !this.hidden(p); if (s.shown) lights.push({ p, s }); }); }
+    if (!crowd.length) this.ring = null;
     const hv = this.rot(vec(this.home.lat, this.home.lon)); if (this.facing(hv) > 0) { P = this.P.BEAM; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.cone); attr(P, "g", 2, 2, 0);
       for (const { p, s } of lights) { s.beam = (s.beam || 0) * Math.exp(-dt * .9); if (s.beam > .03) { g.uniform3fv(P.u.uFrom, p); g.uniform3fv(P.u.uTo, hv); g.uniform1f(P.u.uA, Math.min(1, s.beam)); g.uniform3fv(P.u.uC, s.glow && s.glow !== GREEN && s.glow !== WHITE ? s.glow.map(x => x * .85) : [.22, .85, .48]); g.drawArrays(g.TRIANGLE_STRIP, 0, 82); } } }
     this.arcs = this.arcs.filter(x => T < x.t + x.life); let n = 0; const A = this.aData;
@@ -206,7 +223,7 @@ export class Globe {
       d.q = d.q === undefined ? goal : d.q + Math.atan2(Math.sin(goal - d.q), Math.cos(goal - d.q)) * (d.on ? Math.max(ease, d.lit > .98 ? 1 : 0) : ease); const L = d.lit; d.v = at(d.q, .91 + .09 * L);
       if (L > .02) for (let j = 26; j > 0; j--) put(at(d.q + j * .0125), [.7, 1, .84], .34 * L * Math.pow(1 - j / 27, 1.8), [0, 0, .05 * (1 - j / 34), 2]);
       put(d.v, [.36 + .64 * L, .41 + .59 * L, .39 + .61 * L], .75 + .25 * L, [0, 0, .05 + L * (.03 + .006 * Math.sin(T * 2.1 + i)), 2]); });
-    for (const { p, s } of lights) put(p, s.hot ? RED : s.amber ? AMBER : [.62, 1, .78], .95, [0, 0, s.amber && !this.still ? .056 + .01 * Math.sin(T * 2.4) : .05, 2]);
+    for (const { p, s } of lights) put(p, s.hot ? RED : s.amber ? AMBER : [.62, 1, .78], .95, [0, 0, (s.amber && !this.still ? .056 + .01 * Math.sin(T * 2.4) : .05) * (s.small ? s.hot || s.amber ? .72 : .56 : 1), 2]);
     P = this.P.RING; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.quad); attr(P, "g", 2, 2, 0); g.bindBuffer(g.ARRAY_BUFFER, this.ri); g.bufferData(g.ARRAY_BUFFER, R.subarray(0, m * 11), g.DYNAMIC_DRAW); attr(P, "a", 3, 11, 0, 1); attr(P, "c", 4, 11, 3, 1); attr(P, "k", 4, 11, 7, 1); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, m);
     this.onframe(T);
   }

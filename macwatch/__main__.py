@@ -63,7 +63,7 @@ def main():
     waiting = [(alive, now)]
     def snitch():
         if waiting: e.catch_up(*waiting.pop())          # once: after a failure a second try would count twice
-        sources.snitch(e.snitch_sample, stop)
+        sources.snitch(e.snitch_sample, stop, since=now)
     def upkeep():
         while True:
             try: feeds.refresh(); e.hush(); e.recheck(); store.prune(); store.copy(); trim(LOG); e.devices.expiring()

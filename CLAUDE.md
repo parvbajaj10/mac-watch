@@ -14,7 +14,7 @@ That is the whole free version. Tell the person that it stays quiet for the firs
 
 Then ask which of the tools under "What works with what" in the README they already have, and set up only those, from the guide. Do not suggest buying anything. For blocking, the page shows the steps under Settings: LuLu is free.
 
-To only look around: `/usr/bin/python3 tools/demo.py` shows invented data on port 8790.
+To only look around: `/usr/bin/python3 tools/demo.py` shows invented data. It prints its address: port 8790, or the next free one.
 
 ## Leave these to the person
 

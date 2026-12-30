@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS findings(id INTEGER PRIMARY KEY, ts INTEGER, last INT
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS uses(id INTEGER PRIMARY KEY, kind TEXT, app TEXT, detail TEXT DEFAULT '', start INTEGER, end INTEGER);
 CREATE TABLE IF NOT EXISTS hosts(app TEXT, remote TEXT, host TEXT, last INTEGER, PRIMARY KEY(app, remote, host)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS parts(app TEXT, slot INTEGER, remote TEXT, port INTEGER, host TEXT, tool TEXT, o INTEGER, i INTEGER, d INTEGER, first INTEGER, last INTEGER, PRIMARY KEY(app, slot, remote, port, host, tool)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS stops(minute INTEGER, app TEXT, remote TEXT, host TEXT, n INTEGER, freed INTEGER, PRIMARY KEY(minute, app, remote, host)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS tools(app TEXT, tool TEXT, path TEXT, remote TEXT, first INTEGER, last INTEGER, PRIMARY KEY(app, path, remote)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS incoming(app TEXT, ip TEXT, host TEXT, port INTEGER, n INTEGER, first INTEGER, last INTEGER, PRIMARY KEY(app, ip)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS programs(path TEXT PRIMARY KEY, url TEXT, blocked INTEGER, first INTEGER, last INTEGER);
@@ -112,6 +114,14 @@ class Store:
         # A malware mark used to sit on the address, and so on every app that used it. Now it belongs to one app and one site.
         self.db.execute("INSERT OR IGNORE INTO marks SELECT f.app, f.remote, '', r.bad, f.last FROM findings f JOIN remotes r USING(remote) WHERE f.kind='malware' AND r.bad IS NOT NULL")
         self.db.execute("UPDATE remotes SET bad=NULL WHERE bad IS NOT NULL")
+        # Blocks used to sit on the address, which many sites can share. Once: older ones get the newest name of their address.
+        if not self.db.execute("SELECT 1 FROM meta WHERE k='stops'").fetchone():
+            self.db.execute("""INSERT OR IGNORE INTO stops SELECT f.minute, f.app, f.remote, COALESCE((SELECT host FROM hosts h WHERE h.app=f.app AND h.remote=f.remote ORDER BY last DESC LIMIT 1), ''), SUM(f.denied), NULL
+                FROM flows f WHERE f.denied>0 GROUP BY f.minute, f.app, f.remote"""); self.db.execute("INSERT INTO meta VALUES('stops','1')")
+        # The same for amounts: older ones get the newest site and program of their address.
+        if not self.db.execute("SELECT 1 FROM meta WHERE k='parts'").fetchone():
+            self.db.execute("""INSERT OR IGNORE INTO parts SELECT app, minute/900*900, remote, port, COALESCE((SELECT host FROM hosts h WHERE h.app=f.app AND h.remote=f.remote ORDER BY last DESC LIMIT 1), ''),
+                COALESCE((SELECT tool FROM tools t WHERE t.app=f.app AND t.remote=f.remote ORDER BY last DESC LIMIT 1), ''), SUM(bout), SUM(bin), SUM(denied), MIN(minute), MAX(minute) FROM flows f GROUP BY 1, 2, 3, 4"""); self.db.execute("INSERT INTO meta VALUES('parts','1')")
 
     def q(self, sql, *a):
         with self.lock:
@@ -149,7 +159,7 @@ class Store:
     def prune(self, days=90):
         """Forgets everything older than 90 days. What stays: the names of your programs and their developers, and your settings."""
         now = int(time.time()); cut = now - days * 86400
-        for table, col in (("flows", "minute"), ("phone_flow", "last"), ("events", "ts"), ("uses", "start"), ("hosts", "last"), ("tools", "last"), ("incoming", "last"), ("programs", "last"),
+        for table, col in (("flows", "minute"), ("stops", "minute"), ("parts", "last"), ("phone_flow", "last"), ("events", "ts"), ("uses", "start"), ("hosts", "last"), ("tools", "last"), ("incoming", "last"), ("programs", "last"),
                            ("findings", "last"), ("marks", "last"), ("explained", "ts"), ("phone_net", "last"), ("phone_dns", "last"), ("reads", "last"), ("chains", "last"), ("phone_use", "last")): self.x(f"DELETE FROM {table} WHERE {col}<?", cut)
         self.x("DELETE FROM beats WHERE ts<?", now - 3 * 86400); self.x("DELETE FROM day_totals WHERE at<?", cut)
         if now - (self.get("pruned") or 0) < 86400: return

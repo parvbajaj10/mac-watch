@@ -107,7 +107,9 @@ class LastView:
         for part, path in (("away", "/api/away"), ("access", "/api/access"), ("ports", "/api/ports"), ("updates", "/api/updates")):
             if on(part): out[path] = ask(path)
         if on("agents"): n = ask("/api/flags", "new=1"); out["/api/flags?new=1"] = dict(n, new=[dict(what=quiet if i == 0 else "") for i in range(len(n["new"]))])
-        for path in ("/api/apps", "/api/days", "/api/week", "/api/tree"): out[path] = ask(path)
+        for path in ("/api/apps", "/api/days", "/api/week", "/api/tree", "/api/blocked"): out[path] = ask(path)
+        step, order = out["/api/tree"]["step"], out["/api/tree"]["order"]
+        for i in range(step, min(len(order), 54), step): q = "&".join("pick=" + enc(a) for a in order[i:i + step]); out["/api/tree?" + q] = ask("/api/tree", q)
         for d in out["/api/days"][:3]: out[f"/api/day?at={d['at']}"] = ask("/api/day", f"at={d['at']}")
         apps = list(dict.fromkeys([a["app"] for a in state["amber"] + state["recent"] + out["/api/tree"]["apps"]] + [a["app"] for a in out["/api/apps"][:8]]))[:16]
         for a in apps:

@@ -239,7 +239,8 @@ class Lookups:
                    top=[{k: x[k] for k in ("site", "n", "bad")} for x in groups(today, 7)], apps=[dict(app=a, n=n) for a, n in sorted(apps.items(), key=lambda x: -x[1])[:6]],
                    recent=[dict(t=r["last"], app=name(r["host"]), site=r["host"], bad=bad(r["host"])) for r in today[:60]], places=sorted(places.values(), key=lambda p: -p["n"])[:60])
         if full:
-            out["days"] = [dict(day=t, groups=groups([r for r in rows if r["day"] == t], 80)) for t in sorted({r["day"] for r in rows}, reverse=True)]
+            out["days"] = []
+            for t in sorted({r["day"] for r in rows}, reverse=True): l = [r for r in rows if r["day"] == t]; out["days"].append(dict(day=t, n=sum(r["n"] for r in l), sites=len({group(r["host"]) for r in l}), groups=groups(l, 80)))
             for x in out["days"]:
                 for y in x["groups"]:
                     for h in y["hosts"]: h["app"] = name(h["site"])

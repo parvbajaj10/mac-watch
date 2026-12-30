@@ -4,12 +4,14 @@
 
 **See where your Mac talks to, live on a globe, and get told when something new or dangerous happens.** It runs on your Mac only: no account, no cloud, no telemetry. Built with Python's standard library, SQLite and a hand-written WebGL2 globe, so there are no packages to install.
 
-![The live globe, a replay of the day, and the tree of apps and sites](docs/mac.gif)
+![The live globe with a light for every app, only the blocked traffic after a click on red, and the tree of all apps and sites](docs/mac.gif)
 
 ## What it does
 
-- **Live globe:** every app's traffic, where it goes and how much. Replay any day that is still kept.
-- **Tree:** this Mac, its apps, the programs they run and the sites those contact. Click an app for its own page.
+- **Live globe:** every active app has its own light, and its traffic flies to where it really goes. Replay any day that is still kept.
+- **One look, one colour:** green is allowed, white is a first contact, amber needs a look, red is blocked or malware. Click a colour to see only that.
+- **Tree:** this Mac, all of today's apps, the programs they run and the sites those contact. Click an app for its own page.
+- **Blocked:** [what Little Snitch stopped](docs/guide.md#blocking), for which app and how often, and how to let one app through.
 - **First contact:** a new app going online, or a known app contacting a new company or country.
 - **Malware:** addresses and sites on public malware lists, compared on your Mac, and programs that keep trying made-up sites.
 - **Changes on your Mac:** startup items, permissions, open ports, SSH keys, browser extensions, Wi-Fi security, and who uses the camera, microphone or screen.

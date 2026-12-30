@@ -1,6 +1,6 @@
 """Mac Watcher with invented data, for trying it out and for screenshots. Reads nothing from this Mac and records nothing.
 Run: /usr/bin/python3 tools/demo.py      Then open the address it prints."""
-import os, random, shutil, sys, tempfile, threading, time
+import os, random, shutil, socket, sys, tempfile, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 real = os.path.join(ROOT, "data"); fake = os.environ["MAC_WATCH_DATA"] = tempfile.mkdtemp(prefix="mac-watch-demo-")
 os.symlink(os.path.join(real, "geo"), os.path.join(fake, "geo")); sys.path.insert(0, ROOT)
@@ -12,13 +12,23 @@ from macwatch.server import Hub, serve, ticket, secret
 from macwatch.store import Store
 from macwatch.updates import Updates
 
-PORT, NOW, rnd = 8790, int(time.time()), random.Random(4)
+def free(first=8790):
+    """The first port nobody uses, so another server of yours is not in the way."""
+    for port in range(first, first + 30):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)): return port
+    raise SystemExit("No free port between 8790 and 8819.")
+
+
+PORT, NOW, rnd = free(), int(time.time()), random.Random(4)
 nobody = lambda path: ("", "", "ok"); engine.signer = nobody; server.signer = nobody; server.about = lambda *a: ""; server.wall = lambda: "Little Snitch"       # no look at the programs really installed here
 # Public addresses of large services. Who contacts whom, when and how much is made up.
 SITES = {"github.com": "140.82.112.4", "apple.com": "17.253.144.10", "fonts.example": "142.250.72.14", "fastcdn.example": "104.16.132.229", "mailbox.example": "13.107.42.14", "cloudfiles.example": "162.125.248.18",
          "dailynews.example": "151.101.1.140", "songstream.example": "35.186.224.25", "backups.example": "177.71.128.10", "notes-sync.example": "13.112.0.10", "photofilters.example": "13.54.0.10", "forecast.example": "13.244.0.10", "teamchat.example": "13.126.0.10", "museum.example": "13.36.0.10"}
 APPS = {"Safari": ["github.com", "dailynews.example", "fastcdn.example", "fonts.example", "museum.example"], "Mail": ["mailbox.example", "apple.com"], "Music": ["songstream.example", "apple.com"], "Notes Sync": ["cloudfiles.example", "notes-sync.example"],
         "Photo Editor": ["fastcdn.example", "photofilters.example"], "Team Chat": ["teamchat.example", "fastcdn.example"], "Backup": ["cloudfiles.example", "backups.example"], "Weather": ["apple.com", "forecast.example"]}
+FEW = {n: s.split() for n, s in {"Podcasts": "songstream.example fastcdn.example", "Code Editor": "github.com", "Terminal": "github.com", "Video Calls": "teamchat.example", "Calendar": "mailbox.example", "Reminders": "apple.com", "Maps": "apple.com fastcdn.example", "Books": "apple.com",
+        "Recipe Box": "fastcdn.example", "Language Tutor": "forecast.example", "Invoice Maker": "cloudfiles.example", "Travel Planner": "museum.example fonts.example", "Garden Log": "notes-sync.example", "Voice Memos": "apple.com", "Window Snapper": "github.com", "Reader": "dailynews.example"}.items()}          # quieter ones: each still gets its own light
 
 
 def row(app, host, size=1.0, denied=0):
@@ -53,7 +63,8 @@ def main():
     e.check.lines = lambda: []; e.alerts = True; e.alerts_at = NOW + 10 ** 8
     for t in range(ago(7), NOW, 900):
         h = time.localtime(t).tm_hour; busy = .15 if h < 7 else 1 if h < 19 else .6
-        e.sample([row(a, rnd.choice(s), 40 * busy) for a, s in APPS.items() if rnd.random() < busy], t, live=False)
+        e.sample([row(a, rnd.choice(s), 40 * busy) for a, s in APPS.items() if rnd.random() < busy] + [row(a, rnd.choice(s), 4 * busy) for a, s in FEW.items() if rnd.random() < busy / 2], t, live=False)
+    e.sample([row(a, s[0], 2) for a, s in FEW.items()], NOW - 60, live=False); e.sample([row("Free Video Converter", "backups.example", denied=3)], NOW - 120, live=False)
     e.s.x("DELETE FROM findings"); e.s.x("DELETE FROM events")
     e.finding(NOW - 240, "malware", "danger", "Free Video Converter", "203.0.113.66", "", "Free Video Converter tried to reach bad-site.example: site serving malware right now, listed by URLhaus")
     e.finding(NOW - 4200, "permission", "look", "Photo Editor", "ScreenCapture|photo.editor", "", "Photo Editor was given a new permission: screen recording")
@@ -63,9 +74,9 @@ def main():
     srv = serve(e, hub, PORT)
     def traffic():
         while True:
-            e.sample([row(a, rnd.choice(APPS[a]), 3) for a in rnd.sample(list(APPS), 3)] + ([row("Free Video Converter", "backups.example", denied=2)] if rnd.random() < .12 else [])); time.sleep(1.6)
+            e.sample([row(a, rnd.choice(APPS[a]), 3) for a in rnd.sample(list(APPS), 3)] + [row(a, rnd.choice(FEW[a])) for a in rnd.sample(list(FEW), 2)] + ([row("Free Video Converter", "backups.example", denied=2)] if rnd.random() < .12 else [])); time.sleep(1.6)
     threading.Thread(target=traffic, daemon=True).start()
-    print(f"Demo with invented data: http://127.0.0.1:{PORT}/?open={ticket(secret())}", flush=True)
+    print(f"Demo with invented data: http://localhost:{PORT}/?open={ticket(secret())}\nStop it with Control C.", flush=True)      # localhost, so its sign-in never replaces the one of the real page on 127.0.0.1
     try: srv.serve_forever()
     except KeyboardInterrupt: pass
     finally: shutil.rmtree(fake, ignore_errors=True)

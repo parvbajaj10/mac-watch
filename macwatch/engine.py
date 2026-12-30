@@ -5,7 +5,7 @@ from . import geo as G
 from .check import Check
 from .sources import public
 from .apps import Known, Procs, app_name, bundle_name, is_browser, signer, simulated, team
-from .sources import missed
+from .sources import missed, when
 
 LEARN = 24 * 3600        # first day: write down what is normal, raise nothing except malware
 APP_SETTLE = 3600        # a new app raises one finding, not one for every address in its first hour
@@ -57,9 +57,11 @@ def regular(times):
 class Engine:
     def __init__(self, store, geo, feeds, publish=lambda m: None, now=time.time, live=True):
         self.s, self.geo, self.feeds, self.publish, self.now = store, geo, feeds, publish, now
+        self.upto = None
+        self.halts = None          # what is blocked now, filled at the first sample
         self.procs, self.known, self.where = Procs(), Known(store), {}
         self.lock = threading.RLock()
-        self.cache = OrderedDict()
+        self.cache, self.alone = OrderedDict(), {}
         self.snitch_at, self.began, self.unsure = 0, time.time(), []
         self.read_to = self.read_before = store.get("read_to") or store.q("SELECT MAX(last) t FROM reads")[0]["t"] or 0      # Santa's log is read again from the top after a restart, but judged only once: by then nobody can say who started what
         self.check, self.held = Check(self), []
@@ -140,6 +142,15 @@ class Engine:
             self.s.x("UPDATE remotes SET rtt=?, near=? WHERE remote=?", rtt, r["near"], key)
         return r
 
+    def kin(self, rem, host):
+        """An address nobody timed yet, such as a blocked one. If the same site of the same owner is proven to answer from near you elsewhere, this one does too: right in 93 of 100 cases, where the owner's registered city was nearly always wrong. A timing of its own always wins."""
+        if rem["near"] or rem["rtt"] or rem["lat"] is None or not rem["asn"] or not host: return
+        key, now = (host.lower(), rem["asn"]), self.now()
+        if now - self.alone.get(key, -1e9) < 600: return
+        if self.s.q("SELECT 1 FROM hosts h JOIN remotes r USING(remote) WHERE h.host=? AND r.asn=? AND r.near=1 AND r.rtt IS NOT NULL LIMIT 1", *key): rem["near"] = 1; self.s.x("UPDATE remotes SET near=1 WHERE remote=?", rem["remote"]); return
+        if len(self.alone) > 4000: self.alone.clear()
+        self.alone[key] = now
+
     # ---- samples ----
     def nettop_sample(self, rows):
         # Little Snitch counts the same bytes, so when it is live nettop only adds timing.
@@ -149,7 +160,7 @@ class Engine:
             name, r["path"] = self.procs.app(r["pid"], r["short"]); r["app"] = self.known.name(r["path"], name); signer(r["path"])      # checked here, because it can take seconds and nothing may wait for it later
             self.trail(app_name(self.procs.paths.get(r["pid"], "") or r["path"]).lstrip("-"), self.procs.chain(r["pid"]))
             self.check.missed += r["bin"] + r["bout"]
-        if self.snitch_at and self.check.quiet("snitch") < 60 and "snitch" not in self.check.now:
+        if (self.snitch_at or self.s.get("snitch_seen")) and self.check.quiet("snitch") < 60 and "snitch" not in self.check.now:          # also right after a start: Little Snitch reports those seconds too
             with self.lock:
                 for r in rows: self.remote(r)
                 if rows: self.held.append((int(self.now()), [dict(r) for r in rows]))
@@ -234,15 +245,22 @@ class Engine:
         for r in rows:
             r["app"] = self.known.name(r["path"]); signer(r.get("tool") or r["path"])
         self.incoming([r for r in rows if r.get("incoming")], int(self.now()))
-        self.sample([r for r in rows if not r.get("incoming")])
+        self.sample([r for r in rows if not r.get("incoming")]); self.reached(rows)
+
+    def reached(self, rows):
+        """Notes how far Little Snitch's log has been counted, so the next start goes on exactly there."""
+        try: last = max((when(r["ts"]) for r in rows if r.get("ts")), default=0)
+        except ValueError: return
+        if last > (self.upto or 0): self.upto = last; self.s.set("snitch_upto", last)
 
     def catch_up(self, alive, until, look=missed):
-        """Adds what Little Snitch logged while Mac Watcher was not running. alive is noted every 30 seconds, so half a minute may be lost, but nothing counts twice."""
-        if not alive or alive + 30 >= until: return 0
+        """Adds what Little Snitch logged while Mac Watcher was not running, from the last line it counted. Nothing counts twice."""
+        since = self.s.get("snitch_upto") or (alive + 30 if alive else 0)          # without a last line: alive is noted every 30 seconds
+        if not since or since >= until: return 0
         n = 0
-        for ts, rows in look(alive + 30, until):
+        for ts, rows in look(since, until):
             for r in rows: r["app"] = self.known.name(r["path"]); signer(r.get("tool") or r["path"])
-            self.incoming([r for r in rows if r.get("incoming")], ts); self.sample([r for r in rows if not r.get("incoming")], ts); n += len(rows)
+            self.incoming([r for r in rows if r.get("incoming")], ts); self.sample([r for r in rows if not r.get("incoming")], ts); self.reached(rows); n += len(rows)
         return n
 
     def incoming(self, rows, ts, live=True):
@@ -312,6 +330,17 @@ class Engine:
             if not self.s.q("SELECT 1 FROM uses WHERE kind=? AND (end IS NULL OR end>=?) AND start>=? LIMIT 1", k, since - 5, since - 86400):
                 self.alert("device", "look", n, k, f"{n} switched on, but macOS did not say which app used your {k}")
 
+    def stop(self, g, rem, ts):
+        """A block belongs to the site that was asked for: many sites can share one address. A new connection to the same site later says it is reachable again."""
+        host = (g.get("host") or "").lower(); k = (g["app"], host or rem["remote"])
+        if self.halts is None: self.halts = {(r["app"], r["host"] or r["remote"]): [r["last"], False] for r in self.s.q("SELECT app, remote, host, MAX(minute) last FROM stops WHERE freed IS NULL GROUP BY app, CASE WHEN host='' THEN remote ELSE host END")}
+        if g["denied"]:
+            self.s.x("INSERT INTO stops VALUES(?,?,?,?,?,NULL) ON CONFLICT DO UPDATE SET n=n+excluded.n, freed=NULL", ts // 60 * 60, g["app"], rem["remote"], host, g["denied"]); self.halts[k] = [ts, False]
+        elif k in self.halts and ts > self.halts[k][0]:          # the connection and its first bytes can come in two reports
+            self.halts[k][1] = self.halts[k][1] or g["conns"] > 0
+            if not self.halts[k][1] or not g["bin"]: return
+            del self.halts[k]; self.s.x("UPDATE stops SET freed=? WHERE app=? AND host=? AND (host<>'' OR remote=?) AND freed IS NULL", ts, g["app"], host, rem["remote"])
+
     def sample(self, rows, ts=None, live=True):
         ts = int(ts or self.now()); self.agent("net", rows, ts)
         groups = {}
@@ -333,7 +362,11 @@ class Engine:
                     bout=bout+excluded.bout, bin=bin+excluded.bin, conns=conns+excluded.conns, denied=denied+excluded.denied""",
                          ts // 60 * 60, g["app"], rem["remote"], g["port"], g["proto"], g["bout"], g["bin"], g["conns"], g["denied"])
                 if g.get("host"):          # one address often serves many sites, so names belong to the app that used them
-                    self.s.x("INSERT INTO hosts VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET last=MAX(last,excluded.last)", g["app"], rem["remote"], g["host"].lower(), ts)
+                    self.s.x("INSERT INTO hosts VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET last=MAX(last,excluded.last)", g["app"], rem["remote"], g["host"].lower(), ts); self.kin(rem, g["host"])
+                # Many sites share one address, so amounts are also kept for each site and program, a quarter of an hour at a time: every time zone's midnight falls on one
+                self.s.x("INSERT INTO parts VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET o=o+excluded.o, i=i+excluded.i, d=d+excluded.d, first=MIN(first,excluded.first), last=MAX(last,excluded.last)",
+                         g["app"], ts // 900 * 900, rem["remote"], g["port"], (g.get("host") or "").lower(), app_name(g["tool"]) if g.get("tool") else "", g["bout"], g["bin"], g["denied"], ts, ts)
+                self.stop(g, rem, ts)
                 first = self.watch(g, rem, ts)
                 if g.get("tool"): self.tool(g, rem, ts)
                 if live: self.beat(g, rem, ts)
@@ -381,6 +414,9 @@ class Engine:
     def hush(self):
         """Once: cards from before this rule move to the activity log, where their text already is."""
         self.gather()
+        if not self.s.get("kin"):          # once: places from before this rule
+            with self.lock: self.s.x("""UPDATE remotes SET near=1 WHERE near=0 AND rtt IS NULL AND lat IS NOT NULL AND asn<>0 AND EXISTS(SELECT 1 FROM hosts a JOIN hosts b ON b.host=a.host JOIN remotes r ON r.remote=b.remote
+                WHERE a.remote=remotes.remote AND a.host<>'' AND r.asn=remotes.asn AND r.near=1 AND r.rtt IS NOT NULL)"""); self.cache.clear(); self.s.set("kin", int(self.now()))
         if self.s.get("hushed"): return
         for f in self.s.q("SELECT f.id, f.kind, f.app, a.path FROM findings f LEFT JOIN apps a USING(app) WHERE f.status='open' AND f.kind IN ('new-app','first-company','first-country')"):
             if self.routine(f["kind"], f["app"], f["path"] or ""): self.s.x("UPDATE findings SET status='logged' WHERE id=? AND status='open'", f["id"])

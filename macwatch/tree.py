@@ -1,6 +1,6 @@
 """One app, or this whole Mac, as a tree: app, the programs it runs, the sites they contact, their addresses and who owns those.
 Everything comes from what is already recorded here. Nothing is looked up outside."""
-import json, os, re, signal, subprocess, time
+import bisect, json, os, re, signal, subprocess, time
 from datetime import datetime, timedelta
 from .apps import about, signer
 from .lookups import group
@@ -10,21 +10,21 @@ PANES = {"privacy": "x-apple.systempreferences:com.apple.settings.PrivacySecurit
 
 
 def midnight(back=0): return int((datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=back)).timestamp())
+def midnight_of(t): return int(datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
 def place(r): return "Near you" if r["near"] else r["city"].split(" (")[0] if r["city"] else ""
 
 
 def sites(e, app, since):
     """[site], the busiest first. A site is a main domain with its host names and addresses. Without a name it is the owner of the address."""
-    s = e.s; named, first, ran, out = {}, {}, {}, {}
-    for r in s.slow("SELECT remote, host FROM hosts WHERE app=? ORDER BY last DESC", app): named.setdefault(r["remote"], []).append(r["host"])
-    for r in s.slow("SELECT remote, MIN(minute) a FROM flows WHERE app=? GROUP BY remote", app):
-        for h in named.get(r["remote"]) or [""]:
-            k = group(h) if h else r["remote"]; first[k] = min(first.get(k, r["a"]), r["a"])
-    for r in s.slow("SELECT tool, remote FROM tools WHERE app=? AND last>=? ORDER BY last", app, since): ran[r["remote"]] = r["tool"]
+    s = e.s; used, newest, first, out = {}, {}, {}, {}
+    for r in s.slow("SELECT remote, host FROM hosts WHERE app=? AND host<>'' ORDER BY last DESC", app): used.setdefault(r["remote"], set()).add(group(r["host"])); newest.setdefault(r["remote"], r["host"])
+    def named(r): return r["host"] or (newest[r["remote"]] if len(used.get(r["remote"], ())) == 1 else "")      # traffic without a name gets one only when this app knows a single site at that address
+    for r in s.slow("SELECT remote, host, MIN(first) a FROM parts WHERE app=? GROUP BY remote, host", app):
+        k = group(named(r)) if named(r) else r["remote"]; first[k] = min(first.get(k, r["a"]), r["a"])
     marks = {(m["remote"], m["host"]) for m in s.q("SELECT remote, host FROM marks WHERE app=?", app)}
-    for r in s.slow("""SELECT f.remote, f.port, SUM(f.bout) o, SUM(f.bin) i, SUM(f.denied) d, SUM(f.conns) c, MAX(f.minute) last, r.ip, r.cc, r.city, r.org, r.near, r.lat, r.lon FROM flows f JOIN remotes r USING(remote)
-            WHERE f.app=? AND f.minute>=? GROUP BY f.remote, f.port""", app, since):
-        host = (named.get(r["remote"]) or [""])[0]; name = group(host) if host else r["org"] or r["ip"] or r["remote"]; tool = ran.get(r["remote"], ""); tool = "" if tool == app else tool
+    for r in s.slow("""SELECT f.remote, f.port, f.host, f.tool, SUM(f.o) o, SUM(f.i) i, SUM(f.d) d, MAX(f.last) last, r.ip, r.cc, r.city, r.org, r.near, r.lat, r.lon FROM parts f JOIN remotes r USING(remote)
+            WHERE f.app=? AND f.slot>=? GROUP BY f.remote, f.port, f.host, f.tool""", app, since):
+        host = named(r); name = group(host) if host else r["org"] or r["ip"] or r["remote"]; tool = "" if r["tool"] == app else r["tool"]
         x = out.setdefault((tool, name), dict(site=name, tool=tool, o=0, i=0, d=0, last=0, first=None, bad=False, named=bool(host), org=r["org"] or "", place=place(r), cc="" if r["near"] else r["cc"] or "", hosts={}, top=-1))
         for k in "oid": x[k] += r[k]
         n = r["o"] + r["i"]; x["last"] = max(x["last"], r["last"]); k = name if host else r["remote"]; x["first"] = min(x["first"] or 1 << 40, first.get(k, r["last"]))
@@ -67,18 +67,21 @@ def slim(x, day, who, broken={}):
     return dict({k: x[k] for k in ("site", "o", "i", "d", "last", "first", "bad", "org", "place", "cc", "lat", "lon", "named")}, new=x["first"] >= day, others=max(0, len(who.get(x["site"], ())) - 1), ip=x["hosts"][0]["at"][0]["ip"], port=x["hosts"][0]["at"][0]["port"], names=len(x["hosts"]), breach=broken.get(x["site"], ""))
 
 
-def view(e, app=None, days=0):
-    """The tree of one app, or of the busiest apps today."""
+STEP = 9          # apps in one view of the tree
+def view(e, app=None, days=0, pick=()):
+    """The tree of one app, or of today's apps, nine at a time: blocked ones first, then those with an open card, then the busiest.
+    order names them all. The page asks for the next nine by name, so nobody slips through while the amounts change."""
     day = midnight(); since = midnight(days); who = users(e); broken = e.breaches.known() if getattr(e, "breaches", None) else {}
     if app:
         if not e.s.q("SELECT 1 FROM apps WHERE app=?", app): return None
         rows = [dict(slim(x, day, who, broken), tool=x["tool"]) for x in sites(e, app, since)]
         ways, base = chains(e), e.known.base(app); via = {t: b for t in {x["tool"] for x in rows} - {""} if (b := between(ways, base, t))}
         return dict(app=app, o=sum(x["o"] for x in rows), i=sum(x["i"] for x in rows), sites=rows[:60], n=len(rows), via=via)
-    apps = e.s.slow("SELECT app, SUM(bout) o, SUM(bin) i, SUM(denied) d, MAX(minute) last FROM flows WHERE minute>=? GROUP BY app HAVING o+i>0 ORDER BY o+i DESC LIMIT 9", since)
+    apps = e.s.slow("""SELECT app, SUM(bout) o, SUM(bin) i, SUM(denied) d, MAX(minute) last FROM flows WHERE minute>=? GROUP BY app HAVING o+i+d>0
+        ORDER BY d>0 DESC, EXISTS(SELECT 1 FROM findings g WHERE g.app=flows.app AND g.status='open') DESC, o+i DESC, app""", since); order = [a["app"] for a in apps]; by = {a["app"]: a for a in apps}; apps = [by[n] for n in (pick or order[:STEP]) if n in by]
     for a in apps:
         rows = sites(e, a["app"], since); a.update(sites=[slim(x, day, who, broken) for x in rows[:4]], n=len(rows))
-    return dict(app=None, apps=apps)
+    return dict(app=None, apps=apps, step=STEP, order=order)
 
 
 def bundle(path):
@@ -112,7 +115,8 @@ def about_app(e, app):
     found = s.q("SELECT id, ts, last, level, why, status FROM findings WHERE lower(app) IN (?,?) ORDER BY status='open' DESC, last DESC LIMIT 30", app.lower(), base.lower())
     like = re.sub(r"([\\%_])", r"\\\1", app) + " %"; log = s.q(r"SELECT ts, kind, text FROM events WHERE text LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT 60", like)
     tot = s.q("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i, COALESCE(SUM(denied),0) d, COUNT(DISTINCT remote) r FROM flows WHERE app=? AND minute>=?", app, day)[0]
-    past = {x["at"]: x["o"] for x in s.slow("SELECT (minute-?)/86400 at, SUM(bout) o FROM flows WHERE app=? AND minute>=? GROUP BY 1", midnight(13), app, midnight(13))}
+    past, starts_at = {}, [midnight(13 - i) for i in range(14)]          # not every day has 24 hours
+    for x in s.slow("SELECT minute/900*900 at, SUM(bout) o FROM flows WHERE app=? AND minute>=? GROUP BY 1", app, starts_at[0]): k = bisect.bisect_right(starts_at, x["at"]) - 1; past[k] = past.get(k, 0) + x["o"]
     by = next((v for v in chains(e).get(base, ()) if v != [base]), []); via = {r["tool"]: between(chains(e), base, r["tool"]) for r in s.slow("SELECT DISTINCT tool FROM tools WHERE app=?", app)}
     return dict(agent=bool(app.lower() == "claude" and getattr(e, "agents", None) and s.q("SELECT 1 FROM agent_sessions LIMIT 1")), by=by, via={k: v for k, v in via.items() if v}, app=app, about=about(app, path), path=path.replace(os.path.expanduser("~"), "~", 1), kind=kind, signer=line, first=min(r[0]["first"] or 1 << 40, seen or 1 << 40), totals=tot, days=[dict(at=midnight(13 - i), o=past.get(i, 0)) for i in range(14)],
                 where=s.q("""SELECT CASE WHEN r.near THEN '~near' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i FROM flows f JOIN remotes r USING(remote) WHERE f.app=? AND f.minute>=? AND (r.near OR r.cc<>'') GROUP BY 1 HAVING SUM(f.bout)>0 ORDER BY o DESC LIMIT 7""", app, day),

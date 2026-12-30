@@ -3,7 +3,7 @@ import gzip, hashlib, hmac, io, json, os, queue, re, secrets, select, socket, su
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-from . import explain, phone, tree
+from . import explain, phone, stopped, tree
 from .engine import REMOTE_TOOLS, expected
 from .apps import about, is_browser, owner, real_path, signer
 from .devices import offer_exit
@@ -14,6 +14,7 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/globe.js": ("globe.j
          "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
          "/land.bin": ("land.bin", "application/octet-stream"),
          "/land.txt": ("land.txt", "text/plain"), "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
+         "/favicon.ico": ("icon-192.png", "image/png"),          # Safari asks for this one when it has forgotten the page's own
          **{f"/icon-{n}.png": (f"icon-{n}.png", "image/png") for n in (180, 192, 512)},
          **{f"/splash-{d}-{o}.jpg": (f"splash-{d}-{o}.jpg", "image/jpeg") for d in ("iphone", "ipad", "ipad3") for o in "pl"}}      # nothing else in the folder can be fetched
 CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -171,6 +172,16 @@ def edition():
     return max(int(os.stat(os.path.join(WEB, f)).st_mtime) for f, _ in FILES.values())
 
 
+def blocked(s, a, z, most=8):
+    """What the firewall stopped, one line for each app and site, straight from the traffic. A site on a malware list already has its own red line."""
+    out = {}
+    for r in s.q("""SELECT f.app, CASE WHEN f.host='' THEN f.remote ELSE f.host END site, SUM(f.n) n, MAX(f.minute) ts
+        FROM stops f WHERE f.minute>=? AND f.minute<? AND NOT EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote) GROUP BY 1, 2""", a, z):
+        app = "Little Snitch" if r["app"].startswith("at.obdev.littlesnitch") else r["app"]; x = out.setdefault((app, r["site"]), dict(ts=0, kind="blocked", n=0)); x["ts"] = max(x["ts"], r["ts"]); x["n"] += r["n"]
+        x["text"] = f"{app} was blocked from {r['site']}" + (f" ({x['n']} times)" if x["n"] > 1 else "")
+    return [dict(ts=x["ts"], kind=x["kind"], text=x["text"]) for x in sorted(out.values(), key=lambda x: -x["ts"])[:most]]
+
+
 def log(s, n=0, a=0, z=1 << 40):
     """The newest events in plain words, repeats folded into one line. a and z: only between these times.
     Without n: for the list on the globe page, which folds 80 events at a time so that older lines stay in place."""
@@ -191,7 +202,8 @@ def log(s, n=0, a=0, z=1 << 40):
             text += (f" ({what})" if what else "") + f" uses {r['orgs'][0]}" + (f" and {len(r['orgs']) - 1} more" if len(r["orgs"]) > 1 else "")
         elif r["n"] > 1: text += f" ({r['n']} times)"
         out.append(dict(ts=r["ts"], kind=r["kind"], text=text))
-    return out
+    halted = blocked(s, a or int(time.time()) - 86400, z)
+    return sorted(out + halted, key=lambda r: -r["ts"])[:n or 60] if halted else out
 
 
 def days(s):
@@ -236,8 +248,11 @@ def recap(s, now=None):
     return out
 
 
+def day_end(a): return int((datetime.fromtimestamp(a).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp())          # a day with a clock change has 23 or 25 hours
+
+
 def one_day(e, a):
-    s, z = e.s, a + 86400
+    s, z = e.s, day_end(a)
     used = s.q("SELECT kind, app, detail, COUNT(*) n, MIN(start) first FROM uses WHERE start<? AND (end>=? OR end IS NULL AND start>=?) GROUP BY 1, 2, 3 ORDER BY kind='remote' DESC, n DESC LIMIT 20", z, a, a)
     return dict(apps=s.q("SELECT app, SUM(bout) o, SUM(bin) i FROM flows WHERE minute>=? AND minute<? GROUP BY app ORDER BY o+i DESC LIMIT 12", a, z),
                 where=s.q("SELECT CASE WHEN r.near THEN '~near' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND f.minute<? AND (r.near OR r.cc<>'') GROUP BY 1 ORDER BY o+i DESC LIMIT 12", a, z),
@@ -278,17 +293,24 @@ def alerted(e):
     return sorted(out.values(), key=lambda x: -x["n"])
 
 
+def halted(s, since):
+    """The apps with a red light: something they tried was blocked, or they reached for a known malware site."""
+    out = {r["app"]: dict(app=r["app"], d=r["d"], bad=0) for r in s.q("SELECT app, SUM(denied) d FROM flows WHERE minute>=? AND denied>0 GROUP BY app ORDER BY MAX(minute) DESC, d DESC LIMIT 60", since)}
+    for r in s.q("SELECT app, COUNT(*) n FROM marks WHERE last>=? GROUP BY app", since): out.setdefault(r["app"], dict(app=r["app"], d=0, bad=0))["bad"] = r["n"]
+    return sorted(out.values(), key=lambda x: -x["bad"])[:60]
+
+
 def state(e):
     s, day, now = e.s, midnight(), int(time.time())
-    tot = s.q("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i, COALESCE(SUM(conns),0) c, COALESCE(SUM(denied),0) d, COUNT(DISTINCT remote) r FROM flows WHERE minute>=?", day)[0]
+    tot = s.q("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i, COALESCE(SUM(conns),0) c, COALESCE(SUM(denied),0) d, (SELECT COUNT(DISTINCT remote) FROM flows JOIN remotes r USING(remote) WHERE minute>=? AND COALESCE(r.ip, '')<>'') r FROM flows WHERE minute>=?", day, day)[0]      # iCloud hides some addresses
     where = s.q("""SELECT CASE WHEN r.near THEN '~near' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i, SUM(f.denied) d, MAX(EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote)) bad
         FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND (r.near OR r.cc<>'') GROUP BY 1 ORDER BY o DESC LIMIT 8""", day)
-    recent = s.q("SELECT app, SUM(bout) o, SUM(bin) i, SUM(conns) c, SUM(denied) d FROM flows WHERE minute>=? GROUP BY app ORDER BY o+i DESC LIMIT 6", now - 900)
+    recent = s.q("SELECT app, SUM(bout) o, SUM(bin) i, SUM(conns) c, SUM(denied) d FROM flows WHERE minute>=? GROUP BY app ORDER BY o+i DESC LIMIT 66", now - 900); recent, others = recent[:6], [dict(app=r["app"], o=r["o"], i=r["i"]) for r in recent[6:]]      # everybody gets a light, the busiest six also a line
     bins = s.q("SELECT (minute-?)/600 b, SUM(bout) o, SUM(bin) i, SUM(denied) d FROM flows WHERE minute>=? GROUP BY b", day, day)
     marks = s.q("SELECT (ts-?)/600 b, MAX(level='danger') bad, COUNT(*) n FROM findings WHERE ts>=? GROUP BY b", day, day)
     return dict(edition=edition(), now=now, day=day, started=min(s.get("started") or now, s.q("SELECT MIN(minute) a FROM flows")[0]["a"] or now), learn_until=s.get("learn_until"), home=e.home, totals=tot, where=where,
                 active=s.q("SELECT r.cc, MAX(EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote) OR f.denied>0) bad FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND NOT r.near AND r.cc<>'' GROUP BY r.cc", now - 1800),
-                recent=recent, bins=bins, marks=marks,
+                recent=recent, others=others, bins=bins, marks=marks, stopped=halted(s, now - 900),
                 open=s.q("SELECT COUNT(*) n, COALESCE(SUM(level='danger'),0) bad FROM findings WHERE status='open'")[0],
                 log=log(s),
                 using=s.q("SELECT kind, app, detail FROM uses WHERE end IS NULL AND kind<>'location' ORDER BY kind='remote' DESC, start DESC LIMIT 4"),
@@ -302,8 +324,9 @@ def api(e, path, qs):
         return state(e)
     if path == "/api/findings":
         out = s.q("""SELECT f.*, r.city, r.cc, r.org, r.ip, r.near, a.path,
-            (SELECT host FROM hosts h WHERE h.app=f.app AND h.remote=f.remote ORDER BY last DESC LIMIT 1) host FROM findings f LEFT JOIN remotes r USING(remote) LEFT JOIN apps a ON a.app=f.app
-            ORDER BY f.status='open' DESC, f.level='danger' DESC, f.last DESC LIMIT 200""")
+            COALESCE((SELECT host FROM parts p WHERE p.app=f.app AND p.remote=f.remote AND p.slot BETWEEN f.ts-1800 AND f.ts AND p.first<=f.ts+5 AND host<>'' ORDER BY p.first DESC LIMIT 1),
+            (SELECT host FROM hosts h WHERE h.app=f.app AND h.remote=f.remote ORDER BY last DESC LIMIT 1)) host FROM findings f LEFT JOIN remotes r USING(remote) LEFT JOIN apps a ON a.app=f.app
+            ORDER BY f.status='open' DESC, f.level='danger' DESC, f.last DESC LIMIT 2000""")
         for f in out:
             if f["status"] == "open":
                 f["signer"] = signer(f["path"])[1] if f["path"] and f["kind"] not in ("new-app", "startup") else ""
@@ -317,10 +340,11 @@ def api(e, path, qs):
     if path == "/api/apps":
         week = int(time.time()) - 7 * 86400
         apps = s.q("""SELECT f.app, a.path, a.first, SUM(f.bout) o, SUM(f.bin) i, SUM(f.conns) c, SUM(f.denied) d, MAX(f.minute) last
-            FROM flows f LEFT JOIN apps a USING(app) WHERE f.minute>=? GROUP BY f.app ORDER BY o DESC LIMIT 100""", week)
+            FROM flows f LEFT JOIN apps a USING(app) WHERE f.minute>=? GROUP BY f.app ORDER BY o DESC, i DESC""", week); at = {}
+        for r in s.slow("""SELECT f.app, r.org, r.near, CASE WHEN r.near THEN '' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i FROM flows f JOIN remotes r USING(remote)
+                WHERE f.minute>=? GROUP BY 1,2,3,4 ORDER BY o DESC, i DESC""", week): at.setdefault(r.pop("app"), []).append(r)
         for a in apps:
-            a["places"] = s.q("""SELECT r.org, r.near, CASE WHEN r.near THEN '' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i FROM flows f JOIN remotes r USING(remote)
-                WHERE f.app=? AND f.minute>=? GROUP BY 1,2,3 ORDER BY o DESC LIMIT 12""", a["app"], week)
+            a["places"] = at.get(a["app"], [])[:12]; a["more"] = len(at.get(a["app"], [])) - len(a["places"])
             a["about"] = about(a["app"], a["path"])
         return apps
     if path == "/api/device":
@@ -328,12 +352,13 @@ def api(e, path, qs):
         if d not in names(e): return None
         after = (qs.get("after") or [""])[0]
         return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None, now=int(time.time()), dns=e.lookups.view(d, bool(qs.get("report"))) if getattr(e, "lookups", None) else None)
+    if path == "/api/blocked": return stopped.board(e, wall())
     if path == "/api/lastview": return e.lastview.view() if getattr(e, "lastview", None) else None
     if path == "/api/reach": return e.reach.view() if getattr(e, "reach", None) else dict(ready=False, on=False, waiting=False, why="", last=None)
     if path == "/api/tree":
-        n = (qs.get("days") or ["0"])[0]; return tree.view(e, (qs.get("app") or [None])[0], min(int(n), 90) if n.isdigit() else 0)
+        n = (qs.get("days") or ["0"])[0]; return tree.view(e, (qs.get("app") or [None])[0], min(int(n), 90) if n.isdigit() else 0, (qs.get("pick") or [])[:tree.STEP])
     if path == "/api/sites":
-        n = (qs.get("days") or ["0"])[0]; return tree.sites(e, (qs.get("app") or [""])[0], tree.midnight(min(int(n), 90) if n.isdigit() else 0))[:300]
+        n = (qs.get("days") or ["0"])[0]; return tree.sites(e, (qs.get("app") or [""])[0], tree.midnight(min(int(n), 90) if n.isdigit() else 0))[:2000]
     if path == "/api/app":
         return tree.about_app(e, (qs.get("name") or [""])[0])
     if path == "/api/away":
@@ -361,9 +386,9 @@ def api(e, path, qs):
         return dict(feeds=e.feeds.status, wall=wall(), checked=s.q("SELECT COUNT(*) n FROM remotes")[0]["n"],
                     hits=s.q("SELECT COUNT(*) n FROM findings WHERE kind='malware'")[0]["n"])
     if path == "/api/replay":
-        a = (qs.get("at") or [""])[0]; a = int(a) if re.fullmatch(r"[0-9]{1,11}", a) else int(time.time()) - 86400
+        a = (qs.get("at") or [""])[0]; a = int(a) if re.fullmatch(r"[0-9]{1,11}", a) else int(time.time()) - 86400; z = max(a + 86400, day_end(a) if a == tree.midnight_of(a) else 0)
         return s.q("""SELECT f.minute t, f.app, r.lat, r.lon, r.near, r.cc, r.city, r.org, SUM(f.bout) out, SUM(f.bin) "in", SUM(f.denied) denied, EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote) bad
-            FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND f.minute<? AND r.lat IS NOT NULL GROUP BY f.minute/300, f.app, r.cc, r.city, r.near ORDER BY 1 LIMIT 20000""", a, a + 86400 + 60)
+            FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND f.minute<? AND r.lat IS NOT NULL GROUP BY f.minute/300, f.app, r.cc, r.city, r.near ORDER BY 1 LIMIT 20000""", a, z + 60)
     if path == "/api/cities":
         return cities(e, (qs.get("q") or [""])[0])
     return None

@@ -2,11 +2,11 @@
 
 How each part works, and how to set up the optional ones. For a first look, start with the [README](../README.md).
 
-[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Last view while the Mac sleeps](#last-view-while-the-mac-sleeps) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
+[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Last view while the Mac sleeps](#last-view-while-the-mac-sleeps) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How amounts are counted](#how-amounts-are-counted) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
 
 ## Keys and commands
 
-Keys: `f` full screen, `r` replay the day, `t` tree or globe, `b` board. Drag to spin, scroll to zoom, double click to return home. Press the day chart to replay from that moment.
+Keys: `f` full screen, `r` replay the day, `t` tree or globe, `b` board, `Esc` one step back. Drag the globe to spin it, or drag the ring of small lights to turn just that. Scroll to zoom, double click to return home. Press the day chart to replay from that moment.
 
 `setup.sh` also builds the small companion app, `Mac Watch.app`. It sends the notifications, finds your city and, once you turn it on under System Settings, Privacy & Security, Full Disk Access, tells you about new app permissions.
 
@@ -19,15 +19,18 @@ Keys: `f` full screen, `r` replay the day, `t` tree or globe, `b` board. Drag to
 
 - **Green** streaks are allowed traffic, **white** is an app's first contact with a company, **amber** belongs to an open alert, **red** is blocked or known malware.
 - A streak leaving home is data sent. A dimmer one arriving is data received.
-- Orbiting lights are your busiest apps. Your devices ride the outer shell.
+- Every app that was active in the last 15 minutes has a light. The five busiest have their own orbit, the others share one ring. When it gets crowded some names hide; point at a light to read it. Red apps always keep their name.
+- An app's light turns red when something it tried was blocked, or when it contacted a known malware site, in the last 15 minutes. It clears by itself.
+- The colours under the day chart are filters. Click one or more to show only those on the globe and in the activity list. The × or `Esc` shows everything again.
 - A beam from an app to home is traffic served from near you. Its exact server location is not known, so no landing point is invented.
 - An app with an open alert has an amber light, with everything between it and your Mac. Out in the world only the streaks to the site the alert is about are amber, and that place keeps an amber dot. The tree shows the same. It ends when you have dealt with the card.
 - Where a signal lands, the shield around the globe lights up in its colour. A blocked try is always shown in red. If the site answers from near you or has no known place, the shield lights up around home.
+- The arrow next to a title goes back one page at a time, to the place you came from, and in the end to the globe.
 - A country turns red if a blocked or malware address there was contacted in the last 30 minutes.
 
 ## One app, and the tree
 
-Click an app on the globe or under Busiest apps to see only that app: what it sent, where to, who made it and what it may do. The button next to replay (or `t`) turns the globe into a tree: this Mac, its apps, the programs they run and the sites those contact. Thicker is more data, white is new today, red is on a malware list, faint is quiet for half an hour, and sparks are traffic happening right now. Point at a site for when it was first seen, how many other apps use it and its address. Click it to open it in Details.
+Click an app on the globe or under Busiest apps to see only that app: what it sent, where to, who made it and what it may do. The button next to replay (or `t`) turns the globe into a tree: this Mac, its apps, the programs they run and the sites those contact. Scroll to reach all of today's apps: blocked ones come first, then those with an open alert, then the busiest. Thicker is more data, white is new today, red is on a malware list, faint is quiet for half an hour, and sparks are traffic happening right now. Point at a site for when it was first seen, how many other apps use it and its address. Click it to open it in Details.
 
 Details is the page of one app: every site down to host names, addresses and owners for today, 7 or 30 days, its permissions, startup items and a timeline. On this Mac it can show the app in Finder, open the right settings page and, only while there is an urgent finding, quit it. Nothing is looked up outside for any of this. Small rings on a branch are the programs in between, like a shell or npm: point at the program to read them. They are seen while a program runs, so one that lives for less than about two seconds may be missing. Press the day chart to replay from that moment.
 
@@ -63,9 +66,13 @@ DROP list (c) The Spamhaus Project.
 Mac Watcher does not block. A firewall can, with the same lists. Settings shows the steps and the addresses to copy, for the one you have.
 
 - **LuLu**, free: open its settings, choose Lists, tick Block List and paste the address from Mac Watcher's Settings. LuLu takes one list, without address ranges, so this is URLhaus in a plain format: sites and addresses that spread malware right now. It loads the list again every day. LuLu asks about every new connection; to only use the list, turn on Passive Mode and choose to allow.
-- **Little Snitch**, paid: add each address as a new blocklist. It takes several lists, with ranges, and keeps them updated.
+- **Little Snitch**, paid: in the sidebar choose Add Blocklists, then Enter Blocklist URL, and paste each address. It takes several lists, with ranges, and keeps them updated. In the Spamhaus list, turn off the entry "domain www.spamhaus.org". Little Snitch takes the list's own address for a bad site, and then the list can no longer be updated. Do not add FireHOL from the built-in choice: it also blocks home networks and Tailscale.
 
 Site names in Mac Watcher come from Little Snitch. LuLu keeps no log that other apps can read.
+
+**What was blocked** is listed on the board under Access: each app and site of the last 30 days, how often, and since when it can be reached again. This needs Little Snitch. For macOS's own firewall you see which apps it blocks, because macOS does not record single refused tries.
+
+To let one app through a block, add a rule in Little Snitch: press +, choose the app, set Action to Allow, Direction to Outgoing and To to Hostnames, and type the site. Everything else stays blocked. If the app has a Deny rule of its own for that site, untick that one. Still blocked? Search for the site in Little Snitch and untick the entry with the red cross. Mac Watcher has no button for this, because Little Snitch takes no rules from other programs. Leave a site blocked if it is on a malware list or you do not know it.
 
 ## Extra checks
 
@@ -197,11 +204,20 @@ The free plan covers 300,000 lookups a month. Details shows how many you used. P
 
 It warns when it goes quiet, and closes the warning when it works again: free lookups running out or used up, key refused, profile or `.env` gone, NextDNS not readable for an hour, logging switched off there, a device silent for long (phone 12 hours, iPad 3 days, while online), a device with an unknown name, this Mac's address missing at NextDNS, and days that were already deleted.
 
+## How amounts are counted
+
+With Little Snitch, every number comes from its log, line by line. Without it, or while it is silent, macOS's own connection list fills in. The two never count the same moment. After a restart, counting goes on at the last line that was counted.
+
+Many sites can share one address. With Little Snitch, amounts and blocks are filed under the site that was really asked for. Traffic without a name gets one only if that app uses a single site at that address; otherwise you see the owner of the address. Private Relay traffic counts, but its hidden addresses are not part of the number of addresses.
+
+Sizes are the way Finder shows them: 1 MB is 1,000,000 bytes. A day runs from midnight to midnight where you are, also when the clocks change.
+
 ## How places are worked out
 
 1. The address is looked up in an offline copy of DB-IP Lite.
 2. The reply time is checked against the speed of light in fibre. If a "San Francisco" server answers in 13 ms, it is not in San Francisco, and it is shown as near you.
-3. Home comes from macOS Location Services through `Mac Watch.app`, rounded to about 1 km. The same app reads which apps you allowed to use the camera, files and so on, so it needs Full Disk Access. After rebuilding it, switch that off and on again.
+3. An address nobody timed, such as a blocked one, is shown near you if the same site of the same owner was already proven to answer from near you.
+4. Home comes from macOS Location Services through `Mac Watch.app`, rounded to about 1 km. The same app reads which apps you allowed to use the camera, files and so on, so it needs Full Disk Access. After rebuilding it, switch that off and on again.
 
 IP locations are estimates: usually right for the country, less so for the city.
 
@@ -218,7 +234,7 @@ Your own browsers on this Mac just open the page. Other programs, other accounts
 - A month before Tailscale signs out one of your devices you get a card, because after that the page would just stop opening there.
 - If Claude Code is in use but nothing could be read from its record for four days, the page says so.
 - Time in which Mac Watcher was not running is written in the log.
-- When it starts it first adds what Little Snitch logged in the last hours without it, such as the first minute after login. It also opens Micro Snitch once, which does not open at login by itself.
+- When it starts it first adds what Little Snitch logged while it was not running, such as the first minute after login. It also opens Micro Snitch once, which does not open at login by itself.
 - While Little Snitch is silent, macOS's own connection list fills in, including the first minute.
 - A program with a familiar name but another place and developer gets its own name, such as "Slack (Downloads)".
 - A startup item that runs a script is judged by the script, not by the shell that runs it.
