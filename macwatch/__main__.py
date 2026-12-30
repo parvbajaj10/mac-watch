@@ -1,4 +1,4 @@
-import argparse, signal, sys, threading, time
+import errno, argparse, signal, sys, threading, time
 import os, subprocess
 from . import sources
 from . import addons
@@ -12,7 +12,8 @@ from .feeds import Feeds
 from .geo import DATA, ROOT, Geo
 from .updates import Updates
 from .watch import Watch
-from .server import Hub, phone_path, secret, serve, ticket
+from . import power
+from .server import Hub, phone_path, secret, serve, sign, ticket
 from .store import Store, damaged
 from .wifi import Wifi
 from .lookups import Lookups
@@ -26,7 +27,7 @@ from .seek import Seek
 
 def main():
     ap = argparse.ArgumentParser(prog="mac-watch")
-    ap.add_argument("command", nargs="?", default="open", choices=["open", "run", "stop", "import", "login", "phone", "test-alert"])
+    ap.add_argument("command", nargs="?", default="open", choices=["open", "run", "stop", "import", "login", "phone", "test-alert", "off", "on", "door"])
     ap.add_argument("file", nargs="?", help="import: a file saved from 'littlesnitch log-traffic'.  login: on or off.  phone: on, off, or https for an app that also opens without this Mac")
     ap.add_argument("--port", type=int, default=8787)
     a = ap.parse_args()
@@ -38,9 +39,19 @@ def main():
         return print("A test notification should appear within 5 seconds. If not, allow notifications for Mac Watch in System Settings.")
     if a.command == "phone":
         return phone(a.file, a.port)
+    if a.command == "door": return power.door(a.port)
+    turn = os.environ.pop("MAC_WATCH_TURN", "")
+    if a.command in ("off", "on") and not power.usable(a.port): return print("Only the usual copy, at port 8787, can be switched off and on.")
+    if a.command == "off":
+        done = power.off(a.port, lambda: halt(a.port), f"mac_watch={sign(secret(), 'browser')}"); print("Mac Watcher is switched off. Nothing of it runs, also after a restart. Turn it on again with: mac-watch on, or in the app." if done else "Mac Watcher is already switched off.", flush=True); return power.turned(turn)
+    if a.command == "on":
+        print("Mac Watcher is on again." if power.on(a.port, start) else "Mac Watcher is not switched off.", flush=True); return power.turned(turn)
+    if a.command == "run" and power.state(): return power.settle(a.port)
+    if a.command == "login" and power.state(): return print("Mac Watcher is switched off. Turn it on with: mac-watch on")
     if a.command == "stop":
         return print("mac-watch is stopped." if halt() else "mac-watch is not running.")
     show = lambda: subprocess.run(["/usr/bin/open", f"{url}/?open={ticket(secret())}"])       # lets your browser in
+    if a.command == "open" and power.state(): print("Mac Watcher is switched off. Turn it on there, or with: mac-watch on"); return show()
     if a.command == "run" and running(a.port):
         print(f"mac-watch is already running: {url}")
         return show()
@@ -57,7 +68,11 @@ def main():
         e.alert("repair", "look", "Mac Watcher", str(int(time.time())), "Mac Watcher's own records were damaged and are repaired. " + (f"They come from the copy of {store.mended}, so what came after that is missing" if store.mended else "There was no copy yet, so the history starts again today"))
     if a.command == "import":
         return load(e, a.file)
-    srv = serve(e, hub, a.port)
+    for left in range(90, -1, -1):          # just after a switch the address can still be busy for up to 30 seconds
+        try: srv = serve(e, hub, a.port); break
+        except OSError as x:
+            if x.errno != errno.EADDRINUSE or not left: raise
+            time.sleep(.5)
     if store.get("phone") and store.get("phone_path") != phone_path(secret()): threading.Thread(target=phone, args=("https" if store.get("phone").get("https") else "on", a.port, store, True), daemon=True).start()      # the private path changed
     stop = threading.Event(); alive, now = store.get("alive"), int(time.time())
     waiting = [(alive, now)]
@@ -92,7 +107,7 @@ def running(port):
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-AGENT = os.path.expanduser("~/Library/LaunchAgents/local.mac-watch.plist")
+AGENT = power.plist(power.MAIN)
 LOG = os.path.join(DATA, "mac-watch.log")
 def trim(path, most=2_000_000):
     """The log keeps its last part. A fault that repeats for months must not fill the disk."""
@@ -104,11 +119,13 @@ def trim(path, most=2_000_000):
 
 def start(port):
     """Runs on its own, so the Terminal window can be closed. With start at login on, macOS keeps it running."""
-    if port == 8787 and os.path.exists(AGENT):
-        job = f"gui/{os.getuid()}"; subprocess.run(["/bin/launchctl", "bootstrap", job, AGENT], capture_output=True); subprocess.run(["/bin/launchctl", "kickstart", f"{job}/local.mac-watch"], capture_output=True)
-        for _ in range(100):
+    if (port == 8787 or power.MAIN != "local.mac-watch") and os.path.exists(AGENT):
+        job = f"gui/{os.getuid()}"; subprocess.run(["/bin/launchctl", "bootstrap", job, AGENT], capture_output=True); subprocess.run(["/bin/launchctl", "kickstart", f"{job}/{power.MAIN}"], capture_output=True)
+        for _ in range(600):
             if running(port): return
+            if _ > 50 and not power.held(power.MAIN): break          # macOS did not take it. As long as it has it, a second copy would only be in the way
             time.sleep(.1)
+        else: return
     with open(LOG, "ab") as f:
         if f.tell() > 1_000_000: f.truncate(0)
         subprocess.Popen([os.path.join(ROOT, "mac-watch"), "run", "--port", str(port)], stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
@@ -117,9 +134,10 @@ def start(port):
         time.sleep(.1)
 
 
-def halt():
-    """Stops the copy that runs under this account. True when there was one."""
-    r = subprocess.run(["/usr/bin/pgrep", "-U", str(os.getuid()), "-f", "[Pp]ython.* -m macwatch run"], capture_output=True, text=True)
+def halt(port=None):
+    """Stops the copy that runs under this account, or only the one at this port. True when there was one."""
+    ask = ["/usr/sbin/lsof", "-a", "-t", "-nP", "-u", str(os.getuid()), "-c", "/[Pp]ython/", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN"] if port else ["/usr/bin/pgrep", "-U", str(os.getuid()), "-f", "[Pp]ython.* -m macwatch run"]
+    r = subprocess.run(ask, capture_output=True, text=True)
     for pid in map(int, r.stdout.split()):
         try:
             os.kill(pid, signal.SIGTERM)

@@ -1,9 +1,9 @@
 """Local web server. Answers only this Mac, only for its own page."""
-import gzip, hashlib, hmac, io, json, os, queue, re, secrets, select, socket, subprocess, threading, time
+import gzip, hashlib, hmac, io, json, os, queue, re, secrets, select, socket, struct, subprocess, threading, time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-from . import explain, phone, stopped, tree
+from . import explain, phone, power, stopped, tree
 from .engine import REMOTE_TOOLS, expected
 from .apps import about, is_browser, owner, real_path, signer
 from .devices import offer_exit
@@ -45,108 +45,66 @@ def wall():
 
 
 def deny(app, what, snitch):
-    """One sentence on how to block it, in the words of the firewall that is here."""
+    """How to block it, in the words of the firewall that is here."""
     w = wall()
-    return snitch if w == "Little Snitch" else f"In LuLu, add a rule for {app} that blocks {what}." if w else f"A firewall can block {what}. LuLu is free: see Settings, Block automatically."
+    return snitch if w == "Little Snitch" else f"Or block {what} in LuLu." if w else f"Or block {what} with a firewall, such as LuLu."
 
 
 def todo(f):
-    app = f["app"]
-    if f["kind"] == "malware-phone" and (app == "App not known" or app.endswith(", probably")):
-        return ["Close the apps and tabs you have open on that device. Which of them it was is not certain, because only the site was seen, not the app.", "Installed something new lately? Delete it.", "If you typed a password there, change it from another device."]
-    if f["kind"] == "malware-phone":
-        return [f"Close {app} on that device. If it is a browser, close the tab and do not open anything it downloaded.", f"Not an app you know? Delete it from that device.", "If you typed a password there, change it from another device."]
-    if f["kind"] == "patch" and f["level"] == "danger":
-        return [f"Do not run anything from {app} until it is gone.", f"Remove {f['value']}, or press Update in the Updates tab if a clean version is offered.", "It may have read your passwords and keys. Change the important ones from another device."]
-    if f["kind"] == "patch":
-        return ["Open the Updates tab and press Update next to it.", "Need the old version for something? Then mark it as expected."]
-    if f["kind"] == "expiry" and f["value"] == "certificate":
-        return ["Open Tailscale on this Mac and check that it is on. It renews the address by itself when it can reach the internet.", "Still there tomorrow? Run ./mac-watch phone https in the Mac Watcher folder. It asks for a new one."]
-    if f["kind"] == "expiry":
-        return ["Once and for good: open login.tailscale.com, Machines, press the three dots next to this device and choose Disable key expiry.", "Or sign in to Tailscale again on that device before the day comes. That helps for six months.", "Do you not use the page there? Then mark it as expected."]
-    if f["kind"] == "backup":
-        return ["Connect an external disk and choose it in System Settings, General, Time Machine.", "A disk about twice the size of what you want to keep is enough.", "Do you back up another way? Then mark it as expected and it stays quiet."]
-    if f["kind"] == "upload":
-        return [f"Did you just send, back up or sync something with {app}? Then mark it as expected.", f"Not you? Quit {app}, and look under Apps where the data went.", deny(app, "the app until you know", "If you cannot explain it, deny the app in Little Snitch until you know.")]
-    if f["kind"] == "simulator":
-        return ["Did you, Xcode or Claude start a simulator? Then mark it as expected, and new programs in it stay quiet.", "Not you? Quit Simulator, and look in Review for what else ran at that time. A malware site is still reported, also from a simulator."]
-    if f["kind"] == "tester":
-        return ["Is Claude or a script of yours testing a web page? Then this is normal. Mark it as expected and it stays quiet.", "Nobody is testing anything? Look at what runs in Claude and in your Terminal.", "If it opens the saved passwords or cookies of one of your browsers, that is still an urgent alert."]
-    if f["kind"] == "seek":
-        return [f"Is {app} a network or security tool, or a script you ran? Then mark it as expected.", f"Not you? Quit {app}, and look at where it is stored before deleting it. The place is under Details.", "macOS hides which names were tried, so they cannot be shown here."]
-    if f["kind"] == "keys":
-        return ["Is it for shortcuts, typing help or remote control, and did you install it? Then mark it as expected.", f"Not you? Quit {app} and remove it under Input Monitoring and Accessibility in System Settings, Privacy & Security.", "Then change the passwords you typed since it appeared, from another device."]
-    if f["kind"] == "malware":
-        return [f"Quit {app} now. If it will not quit, use Force Quit or turn off Wi-Fi.",
-                f"Not something you installed? Move {app} to the Bin and check System Settings, General, Login Items for anything you do not know.",
-                f"Something you trust, like a browser? Then a website caused it: close that tab, and do not open anything it downloaded.",
-                deny(app, "this address", "In Little Snitch, add a rule that denies this address for any app."),
-                "If you typed a password into it, change that password from another device."]
-    if f["kind"] == "remote" and app.split(" (")[0] in REMOTE_TOOLS:
-        return ["Is this you, from another device? Then mark it as expected.", f"Not you? Quit {app} now. That ends the session.", f"Then change the password for {app} and for this Mac, or remove {app}."]
-    if f["kind"] == "blind":
-        fix = {"Little Snitch's log": "In Little Snitch, open Settings, Security and check that Allow access via Terminal is on.", "Micro Snitch": "Open Micro Snitch again.", "The Santa link": "Open System Settings, General, Login Items & Extensions and check that Santa is allowed. If Santa was updated lately, Mac Watcher may need an update too."}
-        return ["Did you quit or change something just now? Start it again and this closes by itself.", fix.get(f["value"], "Quit Mac Watcher and start it again."), "Not you? Restart the Mac. Malware sometimes switches off what could see it."]
-    if f["kind"] == "door":
-        return ["Did you start a server, share something or install this on purpose? Then mark it as expected.", f"Not on purpose? Quit {app}. That closes the door.", "Turn on the firewall in System Settings, Network, so that new programs have to ask first."]
-    if f["kind"] == "power":
-        return ["Did you just allow this, or does it fit what the extension is for? Then mark it as expected.", "Not sure? Turn it off in the browser's extension settings until you know. Extensions are sometimes sold, and the new owner adds more.", "If it could read your sign-in cookies and you do not trust it, remove it, then sign out of important sites and in again."]
-    if f["kind"] == "wifi" and f["level"] == "danger":
-        return ["Leave this network now and use your iPhone's hotspot.", "At home? Check the router's Wi-Fi security in its settings. It should be WPA2 or WPA3.", "Changed it yourself? Then mark it as expected."]
-    if f["kind"] == "wifi":
-        return ["Your iPhone's hotspot is the safer choice, above all for banking or work.", "Staying? Use only sites with https, and turn on a VPN if you have one.", "Never continue past a certificate warning on this network."]
-    if f["kind"] == "protection":
-        return ["Did you turn this off yourself? Turn it back on when you are done.", "Not you? Turn it on again now in System Settings, Privacy & Security or Network.", "Then look at Review and Apps for anything new around the same time."]
-    if f["kind"] == "trust":
-        return ["Did you just install or set this up? Then mark it as expected.", {"Trusted certificate": "Not you? Delete it in Keychain Access. Whoever made it could read your encrypted traffic.",
-                "Browser extension": "Not you? Remove it in that browser's extension settings. Extensions can read the pages you open."}.get(f["value"], "Not you? Look for it in System Settings and remove it.")]
-    if f["kind"] == "program":
-        return ["Did you download or build it on purpose? Then mark it as expected.", f"Not you? Quit it, then delete {f['value']}.", "Changed a password while it was running? Change it again from another device."]
-    if f["kind"] == "tool":
-        return ["Is it a script or program you ran or built yourself? Then mark it as expected.", f"Not you? Quit it, and look at {f['value']} before deleting it."]
-    if f["kind"] == "maker":
-        return [f"Did you just install or build this version of {app} yourself? Then mark it as expected.", f"Not you? Quit {app}, delete it, and download it again from its own website.", "Apps are sometimes sold to another company. A quick search for the name tells you."]
-    if f["kind"] == "beat":
-        return ["Is it something you run or built yourself, like a monitor or sync script? Then mark it as expected.", *([f"Not you? Quit {app} and deny {f['value']} in Little Snitch."] if wall() == "Little Snitch" else [f"Not you? Quit {app}.", deny(app, f["value"], "")]), "Then find what starts it in System Settings, General, Login Items & Extensions."]
-    if f["kind"] == "router":
-        return ["Did you restart or replace your router just now? Then mark it as expected.", "On public Wi-Fi? Leave that network. Someone may be passing your traffic through their own device.", "At home and nothing changed? Restart the router, and change its password."]
-    if f["kind"] == "device":
-        return ["Were you on a call or recording? Then mark it as expected.", "Not you? Look at the Access tab for apps allowed to use it, and remove any you do not know."]
-    if f["kind"] == "incoming":
-        return [f"Do you share something through {app} on purpose? Then mark it as expected.", f"Not on purpose? Quit {app}, and turn on the firewall in System Settings, Network."]
-    if f["kind"] == "remote":
-        return ["Is this you, from another device? Then mark it as expected.",
-                f"Not you? Turn off {app} in System Settings, General, Sharing. That disconnects them.", "Then change this Mac's password."]
-    if f["kind"] == "startup":
-        return [f"Did you just install or update {app}? Then mark it as expected.",
-                "Not you? Turn it off in System Settings, General, Login Items & Extensions.", "Then find the program shown under Details, and delete it if you do not recognise it."]
-    if f["kind"] == "permission":
-        return ["Did you just allow this? Then mark it as expected.", "Not you? Remove it in System Settings, Privacy & Security, then find out what the app is."]
-    if f["kind"] == "combo" and f["level"] == "danger":
-        return [f"Did you build {app} or get it from a place you trust? Then mark it as expected.", f"Not you? Quit {app}, turn it off in System Settings, General, Login Items & Extensions, and take away its permissions in Privacy & Security.", "Delete it, then change the passwords you typed since it appeared, from another device.", "Details lists everything it did."]
-    if f["kind"] == "combo":
-        return [f"Did you just install or update {app}? Then mark it as expected.", f"Not you? Quit {app}, delete it, and look for it in Login Items & Extensions and Privacy & Security in System Settings.", "Details lists everything it did."]
-    if f["kind"] == "way":
-        return {"SSH key": ["Did you or a tool you use just add this key? Then mark it as expected.", "Not you? Turn off Remote Login in System Settings, General, Sharing. Then open ~/.ssh/authorized_keys and delete the line shown under Details.", "Change your Mac's password, and look at Review and Access for anything new around the same time."],
-                "Hosts file": ["Did you or a developer tool add this? Then mark it as expected.", "Not you? Open /etc/hosts and remove the lines shown under Details. They can send a website's name to somebody else's computer."]}.get(app, ["Did you change this, or did you just install a tool that needs it? Then mark it as expected.", "Not you? Look at what is shown under Details, undo it, and change your Mac's password."])
-    if f["kind"] == "secrets" and f["level"] == "danger":
-        return [f"Did you just run {app} yourself, or a script that backs up or moves a browser? Then mark it as expected.", "Not you? Turn off Wi-Fi first: whatever was copied may not have been sent yet.", "Look under Apps and Review for what started it, and delete that.", "From another device: change the passwords saved in that browser, and sign out everywhere on your most important accounts. That makes stolen cookies worthless."]
-    if f["kind"] == "secrets":
-        return [f"Did you just import bookmarks or passwords into {app}, or is it a password manager or backup? Then mark it as expected.", f"Not you? Quit {app} and delete it, then change the passwords saved in that browser from another device."]
-    if f["kind"] == "reach":
-        return ["In Telegram, check that the chat with your bot is still there and not blocked.", "Made a new token? Put it into .env as TELEGRAM_BOT_TOKEN.", "Then connect again under Settings, and send a test."]
-    if f["kind"] == "lost":
-        return ["Did you remove the profile or Santa on purpose? Then mark it as expected.", "Not you? Run sudo ./admin/secrets.sh in the Mac Watcher folder again, and look for anything new around that time.", "Malware sometimes switches off what could see it."]
-    if f["kind"] == "breach":
-        return (["Do you have an account there? Change its password. Type the address yourself, and do not use a link from an email.", "Used the same password anywhere else? Change it there too. That is how most accounts are taken over.", "Turn on two-step sign-in or a passkey for it.", "No account there? Then nothing of yours leaked, and you can mark it as expected."] if "Passwords leaked" in f["why"]
-                else ["Your password is not affected.", "Do you have an account there? Expect emails and messages that know your name or address, and do not follow links in them.", "No account there? Then mark it as expected."])
-    if f["kind"] == "repair":
-        return ["Nothing to do: Mac Watcher repaired itself and runs normally.", "Happens again? The disk may be failing. Run First Aid in Disk Utility and make a backup."]
-    if f["kind"] == "new-app":
-        return ["Did you just install or run it? Then mark it as expected.", "Not you? Quit it, and look at where it is stored before deleting it."]
-    if f["kind"] == "suspect":
-        return ["This list is not certain, so there is no need to panic.", *([f"If you do not know why {app} would contact this address, deny it in Little Snitch."] if wall() == "Little Snitch" else [f"If you do not know why {app} would contact this address, quit it.", deny(app, "this address", "")])]
-    return [f"Does it make sense for {app}? Then mark it as expected and it stays quiet.", *(["If not, deny it in Little Snitch. You can always undo that."] if wall() == "Little Snitch" else [f"If not, quit {app}.", deny(app, "this address", "")])]
+    """What to do, in short steps: when it is fine, and when it is not."""
+    app, kind, urgent = f["app"], f["kind"], f["level"] == "danger"; yours = "Yours? Press Expected."; login = "Login Items & Extensions"
+    if kind == "malware-phone":
+        unsure = app == "App not known" or app.endswith(", probably")
+        return ["The app is not certain. Close the open apps and tabs there." if unsure else f"Close {app} on that device, or its tab.", "Installed something new? Delete it." if unsure else "Not an app you know? Delete it.", "Typed a password there? Change it from another device."]
+    if kind == "patch" and urgent: return [f"Do not run {app}.", f"Remove {f['value']}, or press Update.", "Change your important passwords from another device."]
+    if kind == "patch": return ["Press Update in the Updates tab.", "Need the old version? Press Expected."]
+    if kind == "expiry" and f["value"] == "certificate": return ["Check that Tailscale is on. It renews by itself.", "Still there tomorrow? In Terminal: ./mac-watch phone https"]
+    if kind == "expiry": return ["login.tailscale.com, Machines, this device: Disable key expiry.", "Not used there? Press Expected."]
+    if kind == "backup": return ["Connect a disk and choose it under Time Machine.", "Another backup? Press Expected."]
+    if kind == "upload": return ["Sent or synced something? Press Expected.", f"Not you? Quit {app}.", deny(app, "the app", "Or deny it in Little Snitch.")]
+    if kind == "simulator": return ["Did you, Xcode or Claude start it? Press Expected.", "Not you? Quit Simulator."]
+    if kind == "tester": return ["Testing a web page? Press Expected.", "Not you? Check Claude and Terminal.", "Opening saved passwords or cookies stays urgent."]
+    if kind == "seek": return ["A network tool or script of yours? Press Expected.", f"Not you? Quit {app} and delete it."]
+    if kind == "keys": return ["For shortcuts or remote control? Press Expected.", f"Not you? Quit {app} and remove it under Input Monitoring and Accessibility.", "Then change passwords you typed, from another device."]
+    if kind == "malware":
+        return [f"Quit {app}, or turn off Wi-Fi.", f"Not yours? Move {app} to the Bin and check {login}.", "A browser? Close that tab and open none of its downloads.", deny(app, "this address", "Or deny this address in Little Snitch."), "Typed a password? Change it from another device."]
+    if kind == "remote" and app.split(" (")[0] in REMOTE_TOOLS: return ["You, from another device? Press Expected.", f"Not you? Quit {app}. That ends it.", f"Then change the password of {app} and this Mac."]
+    if kind == "blind":
+        fix = {"Little Snitch's log": "Little Snitch, Settings, Security: Allow access via Terminal.", "Micro Snitch": "Open Micro Snitch.", "The Santa link": f"System Settings, {login}: allow Santa."}
+        return [fix.get(f["value"], "Restart Mac Watcher."), "It closes by itself when it works.", "Changed nothing? Restart the Mac."]
+    if kind == "door": return ["Opened on purpose? Press Expected.", f"Not you? Quit {app}.", "Turn on the firewall under Network."]
+    if kind == "power": return ["Just allowed it? Press Expected.", "Not sure? Turn the extension off.", "Do not trust it? Remove it and sign in again on important sites."]
+    if kind == "wifi" and urgent: return ["Leave this network. Use your iPhone's hotspot.", "At home? Set the router to WPA2 or WPA3."]
+    if kind == "wifi": return ["Safer: your iPhone's hotspot.", "Staying? No banking, and never pass a certificate warning."]
+    if kind == "protection": return ["Turned it off yourself? Turn it on again when done.", "Not you? Turn it on now, then check Review and Apps."]
+    if kind == "trust":
+        return ["Just installed it? Press Expected.", {"Trusted certificate": "Not you? Delete it in Keychain Access.", "Browser extension": "Not you? Remove it in that browser."}.get(f["value"], "Not you? Remove it in System Settings.")]
+    if kind == "program": return [yours, f"Not you? Quit and delete {f['value']}.", "Typed a password meanwhile? Change it from another device."]
+    if kind == "tool": return [yours, f"Not you? Quit it and check {f['value']}."]
+    if kind == "maker": return [f"Installed this version of {app} yourself? Press Expected.", f"Not you? Delete {app} and download it again from its maker."]
+    if kind == "beat": return ["A monitor or sync script of yours? Press Expected.", *([f"Not you? Quit {app} and deny {f['value']} in Little Snitch."] if wall() == "Little Snitch" else [f"Not you? Quit {app}.", deny(app, f["value"], "")]), f"Find what starts it under {login}."]
+    if kind == "router": return ["Restarted or replaced the router? Press Expected.", "On public Wi-Fi? Leave it.", "At home, nothing changed? Restart the router and change its password."]
+    if kind == "device": return ["In a call or recording? Press Expected.", "Not you? Check who may use it under Access."]
+    if kind == "incoming": return ["Shared on purpose? Press Expected.", f"Not you? Quit {app} and turn on the firewall."]
+    if kind == "remote": return ["You, from another device? Press Expected.", f"Not you? Turn off {app} under Sharing.", "Then change this Mac's password."]
+    if kind == "startup": return [f"Just installed or updated {app}? Press Expected.", f"Not you? Turn it off under {login}.", "Then delete the program under Details."]
+    if kind == "permission": return ["Just allowed it? Press Expected.", "Not you? Remove it under Privacy & Security."]
+    if kind == "combo" and urgent: return [f"Trust {app}? Press Expected.", f"Not you? Quit it and remove it under {login} and Privacy & Security.", "Delete it, then change passwords from another device."]
+    if kind == "combo": return [f"Just installed or updated {app}? Press Expected.", f"Not you? Quit and delete {app}."]
+    if kind == "way":
+        return {"SSH key": ["Added it yourself? Press Expected.", "Not you? Turn off Remote Login, and delete the line under Details from ~/.ssh/authorized_keys.", "Then change this Mac's password."],
+                "Hosts file": ["Added by you or a developer tool? Press Expected.", "Not you? Remove the lines under Details from /etc/hosts."]}.get(app, ["Changed it yourself? Press Expected.", "Not you? Undo what Details shows and change this Mac's password."])
+    if kind == "secrets" and urgent: return [f"Ran {app} yourself? Press Expected.", "Not you? Turn off Wi-Fi first.", "Find and delete what started it.", "From another device: change saved passwords and sign out everywhere."]
+    if kind == "secrets": return ["Import, password manager or backup? Press Expected.", f"Not you? Delete {app} and change the saved passwords."]
+    if kind == "reach": return ["Check that the bot's chat is not blocked.", "New token? Put it into .env as TELEGRAM_BOT_TOKEN.", "Then connect again under Settings."]
+    if kind == "lost": return ["Removed on purpose? Press Expected.", "Not you? In Terminal: sudo ./admin/secrets.sh"]
+    if kind == "breach":
+        return (["Account there? Change its password, not through a link.", "Same password elsewhere? Change it there too.", "Turn on two-step sign-in.", "No account? Press Expected."] if "Passwords leaked" in f["why"]
+                else ["Your password is safe. Watch for fake emails.", "No account? Press Expected."])
+    if kind == "repair": return ["Nothing to do. It repaired itself.", "Again? Run First Aid in Disk Utility."]
+    if kind == "new-app": return ["Just installed or ran it? Press Expected.", "Not you? Quit and delete it."]
+    if kind == "suspect": return ["This list is not certain.", *([f"Unexpected for {app}? Deny it in Little Snitch."] if wall() == "Little Snitch" else [f"Unexpected? Quit {app}.", deny(app, "this address", "")])]
+    return [f"Makes sense for {app}? Press Expected.", *(["If not, deny it in Little Snitch."] if wall() == "Little Snitch" else [f"If not, quit {app}.", deny(app, "this address", "")])]
 
 
 def health(e, now):
@@ -154,19 +112,19 @@ def health(e, now):
     out = []
     if now - e.began < 120: return out
     out += e.check.lines()
-    if now - getattr(e, "alerts_at", 0) > 120: out.append("The Mac Watch helper is not running, so alerts cannot appear")
+    if now - getattr(e, "alerts_at", 0) > 120: out.append("Alerts cannot appear: Mac Watch is not running")
     old = [f["name"] for f in e.feeds.status if f["sure"] and now - (f["updated"] or 0) > 3 * 86400]
-    if getattr(e, "access", None) and e.access.permissions is None: out.append("New app permissions go unseen. Turn on Mac Watch in System Settings, Privacy & Security, Full Disk Access")
-    if e.knock_fails >= 3: out.append("KnockKnock's daily scan keeps failing, so rare kinds of startup items go unseen. Open KnockKnock once to see why")
-    if getattr(e, "updates", None) and e.updates.late(): out.append("Updates and security holes have not been checked for three weeks. The reason is in the Updates tab")
+    if getattr(e, "access", None) and e.access.permissions is None: out.append("App permissions unseen: Mac Watch needs Full Disk Access")
+    if e.knock_fails >= 3: out.append("KnockKnock's scan keeps failing. Open it to see why")
+    if getattr(e, "updates", None) and e.updates.late(): out.append("Updates not checked for three weeks")
     if old: out.append(f"Malware list out of date: {', '.join(old)}")
     dead = [f["name"] for f in e.feeds.status if f["sure"] and f.get("stale") and not f.get("sleeps") and f["name"] not in old]      # it still downloads, but nobody adds to it any more
-    if getattr(e, "breaches", None) and now - e.began > 7200 and now - e.breaches.at > 7 * 86400: out.append("The list of data breaches has not been updated for a week, so new ones go unseen")
-    if getattr(e, "live", None) and e.live.blocked: out.append("Tailscale's record of your iPhone's and iPad's traffic cannot be read, so they are only seen by cable or on this Wi-Fi. An update of Tailscale or of Mac Watcher may help")
-    if getattr(e, "seek", None) and e.seek.deaf(): out.append("macOS has noted no site lookups for hours, so a program that tries many made-up sites goes unseen")
-    if getattr(e, "agents", None) and e.agents.deaf(): out.append("Claude Code is in use, but its record can no longer be read, so what it does goes unseen. An update of Mac Watcher may help")
+    if getattr(e, "breaches", None) and now - e.began > 7200 and now - e.breaches.at > 7 * 86400: out.append("Breach list out of date")
+    if getattr(e, "live", None) and e.live.blocked: out.append("iPhone and iPad only seen by cable or on this Wi-Fi")
+    if getattr(e, "seek", None) and e.seek.deaf(): out.append("Site lookups unseen for hours")
+    if getattr(e, "agents", None) and e.agents.deaf(): out.append("Claude Code's record cannot be read")
     if getattr(e, "lastview", None) and e.lastview.late(): out.append(e.lastview.late())
-    if dead: out.append(f"Malware list no longer updated by its maker: {', '.join(dead)}")
+    if dead: out.append(f"Malware list no longer maintained: {', '.join(dead)}")
     return out
 
 
@@ -364,7 +322,11 @@ def api(e, path, qs):
         after = (qs.get("after") or [""])[0]
         return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None, now=int(time.time()), dns=e.lookups.view(d, bool(qs.get("report"))) if getattr(e, "lookups", None) else None)
     if path == "/api/blocked": return stopped.board(e, wall())
-    if path == "/api/last": return e.lastview.newest() if getattr(e, "lastview", None) else None
+    if path == "/api/last":
+        if not getattr(e, "lastview", None): return None
+        if qs.get("now") and e.lastview.on(): e.lastview.save()          # also the one in iCloud
+        return e.lastview.newest(5 if qs.get("now") else 600)
+    if path == "/api/power": return dict(on=True, helpers=power.helpers())
     if path == "/api/lastview": return e.lastview.view() if getattr(e, "lastview", None) else None
     if path == "/api/reach": return e.reach.view() if getattr(e, "reach", None) else dict(ready=False, on=False, waiting=False, why="", last=None)
     if path == "/api/tree":
@@ -489,7 +451,7 @@ def left(sock):
     except OSError: return True
 
 
-def serve(e, hub, port, key=None, who=caller):
+def serve(e, hub, port, key=None, who=caller, sock=None):
     allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}; key = key or secret(); inside = phone_path(key)
     used, pass_ = set(), sign(key, "browser")       # what a browser keeps is not the key itself: it opens this page and nothing else
     keep = f"mac_watch={pass_}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=34560000"
@@ -544,16 +506,28 @@ def serve(e, hub, port, key=None, who=caller):
                     self.send_response(303); self.send_header("Location", "/"); self.send_header("Content-Length", "0"); return self.end_headers()
                 self.send_response(303); self.send_header("Location", "/"); self.send_header("Set-Cookie", keep)
                 self.send_header("Cache-Control", "no-store"); self.send_header("Referrer-Policy", "no-referrer"); self.send_header("Content-Length", "0"); return self.end_headers()
+            if getattr(e, "off", None): return self.shut(u.path)
             if u.path in FILES:
                 if u.path == "/app.js" and self.phone: e.s.set("pages", {**(e.s.get("pages") or {}), (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()[:45]: edition()})      # which version each of your devices has
                 fn, kind = FILES[u.path]
                 with open(os.path.join(WEB, fn), "rb") as f:
                     return self.send(200, f.read(), kind)
             if not self.unlocked(): return
+            if u.path == "/api/power" and not power.usable(port): return self.send(404, {"error": "not found"})
             if u.path == "/api/live":
                 return self.live()
             r = api(e, u.path, parse_qs(u.query))
             self.send(404, {"error": "not found"}) if r is None else self.send(200, r)
+
+        def shut(self, path):
+            """While Mac Watcher is switched off: the page, its last view, and nothing else."""
+            e.seen = time.monotonic()
+            if path == "/favicon.ico": return self.send(503, power.DOT, "image/png")
+            name, kind = FILES[path] if path in FILES else (os.path.join(DATA, "last.json"), "application/json")
+            if path not in FILES:
+                if not self.unlocked(): return
+                if path != "/api/last" or not os.path.exists(name): return self.send(200 if path == "/api/power" else 503, dict(on=False, at=e.off["at"]))
+            with open(os.path.join(WEB, name), "rb") as f: return self.send(200, f.read(), kind)
 
         def live(self):
             q = queue.Queue(200)
@@ -601,6 +575,10 @@ def serve(e, hub, port, key=None, who=caller):
                         else: self.close_connection = True
                     finally: mark(arrived)
                     return
+                if self.path == "/api/power" and type(b.get("on")) is bool and power.usable(port):
+                    if b["on"] == bool(getattr(e, "off", None)): power.later("on" if b["on"] else "off", port)
+                    return self.send(200, {"ok": True})
+                if getattr(e, "off", None): return self.send(503, {"error": "switched off"})
                 if self.path == "/api/explain":
                     w = subject(e, b.get("app", ""), b.get("org", ""), b.get("finding", ""))
                     return self.send(200, explain.ask(e, *w)) if w else self.send(400, {"error": "bad request"})
@@ -631,9 +609,14 @@ def serve(e, hub, port, key=None, who=caller):
 
     class Server(ThreadingHTTPServer):
         request_queue_size = 128          # Python lets 5 wait. When several pages open at once the others would hang for seconds
+        def get_request(self):
+            c, a = super().get_request()
+            if sock: c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))          # the door lets go at once: a connection it closes would else keep the address busy for 30 seconds, and nothing could start there
+            return c, a
         def handle_error(self, request, address):
             import sys
             if not isinstance(sys.exc_info()[1], ConnectionError): super().handle_error(request, address)      # a closed tab is not an error
 
-    srv = Server(("127.0.0.1", port), H); srv.daemon_threads = True
+    srv = Server(("127.0.0.1", port), H, bind_and_activate=sock is None); srv.daemon_threads = True
+    if sock: srv.socket.close(); sock.setblocking(True); srv.socket = sock          # macOS opened it and hands it over
     return srv

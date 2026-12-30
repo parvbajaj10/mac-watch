@@ -95,13 +95,13 @@ class Devices:
         s.set("expiry_at", int(now)); by = {}
         for n, at in got: by[n] = min(at, by.get(n, at))
         end = self.certificate(s.get("phone")); late = end and end - now < 10 * 86400
-        if late: self.e.alert("expiry", "look", "Tailscale", "certificate", f"The secure address of the app on your iPhone and iPad runs out on {datetime.fromtimestamp(end).day} {datetime.fromtimestamp(end):%B}, and Tailscale has not renewed it")
+        if late: self.e.alert("expiry", "look", "Tailscale", "certificate", f"The app's secure address runs out on {datetime.fromtimestamp(end).day} {datetime.fromtimestamp(end):%B}")
         for f in s.q("SELECT value FROM findings WHERE kind='expiry' AND status='open'"):
             if f["value"] == "certificate":
                 if end and not late: self.e.over("expiry", "Tailscale", "certificate", "The secure address of the app was renewed")
             elif f["value"] not in by: self.e.over("expiry", "Tailscale", f["value"], f"Tailscale no longer signs out your {f['value']} soon")
         for n, at in by.items():
-            day = datetime.fromtimestamp(at); self.e.alert("expiry", "look", "Tailscale", n, f"Tailscale signs out your {n} on {day.day} {day:%B}. After that this page no longer opens on your {'iPhone and iPad' if n == 'Mac' else n}")
+            day = datetime.fromtimestamp(at); self.e.alert("expiry", "look", "Tailscale", n, f"Tailscale signs out your {n} on {day.day} {day:%B}")
 
     def fetch(self):
         r = self.ask()

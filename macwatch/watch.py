@@ -144,7 +144,7 @@ class Watch:
         if found is None: return
         if not found:
             if s.q("SELECT 1 FROM findings WHERE kind='backup' AND value='none' AND status='normal'"): self.backup = dict(name="Backup", ok=None, text="Not with Time Machine. You marked that as expected"); return
-            self.backup = dict(name="Backup", ok=False, text="None. If this Mac breaks, is stolen or locked by ransomware, what is only on it is gone. Set one up in System Settings, General, Time Machine")
+            self.backup = dict(name="Backup", ok=False, text="None. Set one up under Time Machine")
             return self.e.alert("backup", "look", "Time Machine", "none", "This Mac has no Time Machine backup")
         self.e.over("backup", "Time Machine", "none", f"Time Machine now backs up to {found[0]}")
         if now - (s.get("backup_look") or 0) > DAY - 1800:

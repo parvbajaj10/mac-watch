@@ -1,11 +1,14 @@
-// The first thing the page runs. When the Mac answers it is the live page. When it does not, the app on your iPhone or iPad shows its own last copy and says why.
+// The first thing the page runs. When the Mac answers it is the live page. When it does not, or when Mac Watcher is switched off, it shows the last view and says why.
 import { play } from "/last.js";
 const here = ["127.0.0.1", "localhost"].includes(location.hostname), able = !here && isSecureContext && "serviceWorker" in navigator && "caches" in window;
 if (location.search === "?now") history.replaceState(null, "", "/");
 let live = true;
-if (able && navigator.serviceWorker.controller) {
-  try { live = (await fetch("/ping", { cache: "no-store" })).ok; } catch { live = false; }
-  if (!live) { const r = await (await caches.open("last")).match("/api/last").catch(() => null); if (r) play({ ...await r.json(), door: location.origin, own: true }); }
+try { live = (await fetch(able && navigator.serviceWorker.controller ? "/ping" : "/favicon.ico?" + Date.now(), { cache: "no-store" })).ok; } catch { live = false; }
+if (!live) {
+  const box = able ? await caches.open("last") : null; let r = null;
+  try { r = await fetch("/api/last", { signal: AbortSignal.timeout(4000) }); if (r.ok) { if (box) await box.put("/api/last", r.clone()); } else r = null; } catch { r = null; }          // switched off: the Mac still gives the last view of that moment
+  r ||= box && await box.match("/api/last").catch(() => null);
+  play({ ...(r ? await r.json() : { at: Date.now() / 1000, api: {}, live: [], replay: { t: [] } }), door: location.origin, own: true, empty: !r });
 }
 await import("/app.js");
 if (able && live) {

@@ -105,29 +105,33 @@ class Lookups:
 
     def problems(self):
         """[(name, has the log stopped, short, what is wrong, what to do)]"""
-        s, now, out = self.e.s, self.e.now(), []; last = {r["device"]: r["t"] for r in s.q("SELECT device, MAX(last) t FROM phone_dns GROUP BY device")}
+        s, now, out = self.e.s, self.e.now(), []; back = self.back(); last = {r["device"]: max(r["t"], back) for r in s.q("SELECT device, MAX(last) t FROM phone_dns GROUP BY device")}          # days in which Mac Watcher was switched off are no silence
         if not last and not s.get("nx_ok"): return []      # never set up, or only just now
-        add = lambda *a: out.append(a); redo = "Mac Watcher picks it up by itself within two minutes, and collects what it missed of the last days."
-        if self.missing >= 2: add("Set-up file", True, "The set-up file is missing", "Mac Watcher cannot read the NextDNS profile and key any more, so the sites of your phone and iPad are not collected", ["Put NEXTDNS_PROFILE and NEXTDNS_API_KEY back into the .env file in the Mac Watcher folder.", redo, "Removed them on purpose? Then mark it as expected."]); return out
+        add = lambda *a: out.append(a); redo = "It continues by itself within two minutes."
+        if self.missing >= 2: add("Set-up file", True, "The set-up file is missing", "The NextDNS profile and key cannot be read", ["Put NEXTDNS_PROFILE and NEXTDNS_API_KEY back into the .env file in the Mac Watcher folder.", redo, "Removed them on purpose? Then mark it as expected."]); return out
         if self.refused >= 2:
-            gone = self.why == "gone"; add("Key", True, "The NextDNS profile is gone" if gone else "NextDNS refused the key", ("The NextDNS profile no longer exists" if gone else "NextDNS no longer accepts the key") + ", so the sites of your phone and iPad are not collected", ["Sign in at my.nextdns.io and " + ("look up the ID of your profile." if gone else "copy the key from your Account page."), f"Put it into the .env file in the Mac Watcher folder, after {'NEXTDNS_PROFILE' if gone else 'NEXTDNS_API_KEY'}=.", redo]); return out
+            gone = self.why == "gone"; add("Key", True, "The NextDNS profile is gone" if gone else "NextDNS refused the key", ("The NextDNS profile no longer exists" if gone else "NextDNS no longer accepts the key") + "", ["Sign in at my.nextdns.io and " + ("look up the ID of your profile." if gone else "copy the key from your Account page."), f"Put it into the .env file in the Mac Watcher folder, after {'NEXTDNS_PROFILE' if gone else 'NEXTDNS_API_KEY'}=.", redo]); return out
         if self.down >= 3600:
-            add("Connection", True, "NextDNS cannot be read", "Mac Watcher has not been able to read the site log for over an hour, although this Mac is online" + (": NextDNS answers in a form it does not know" if self.why == "odd" else ": NextDNS says it is asked too often" if self.why == "busy" else ""), ["Open my.nextdns.io. If that does not load either, NextDNS has a problem and it will come back by itself.", "Does Little Snitch or a blocker stop python3 from reaching api.nextdns.io? Allow it.", redo]); return out
+            add("Connection", True, "NextDNS cannot be read", "The site log could not be read for over an hour" + (": NextDNS answers in a form it does not know" if self.why == "odd" else ": NextDNS says it is asked too often" if self.why == "busy" else ""), ["Open my.nextdns.io. Down too? Then it comes back by itself.", "Does Little Snitch or a blocker stop python3 from reaching api.nextdns.io? Allow it.", redo]); return out
         used, normal = self.month(); quiet = now - max(last.values(), default=now); left = (datetime.fromtimestamp(now).replace(day=28) + timedelta(days=4)).replace(day=1); ends = left.strftime("1 %B"); days = (left.date() - datetime.fromtimestamp(now).date()).days
         if self.set and (self.set.get("enabled") is False or (self.set.get("drop") or {}).get("domain")): add("Logging", True, "Logging is off at NextDNS", "Logging " + ("is switched off" if self.set.get("enabled") is False else "of site names is switched off") + " at NextDNS, so nothing is recorded for your phone and iPad", ["Open my.nextdns.io, Settings, Logs, and turn on Enable Logs and Log domains."])
-        elif self.set and 0 < self.set.get("retention", KEPT * 86400) < 86400: add("Logging time", False, "NextDNS deletes the log too soon", "NextDNS keeps the site log for less than a day, so whatever your devices do while this Mac is off is lost", ["Open my.nextdns.io, Settings, Logs, and set Retention to 1 week."])
-        if .97 * FREE <= used < 1.1 * FREE and quiet > 3 * 3600: add("Free lookups", True, "The free lookups are used up", f"The {FREE:,} free lookups of this month are used up, so the site log has stopped until {ends}. The internet on your devices is not affected", [f"Nothing breaks: the log starts again by itself on {ends}.", "Leave Apple's sites out of the profile on both devices, and turn on Cache Boost at NextDNS, to need fewer."])
-        elif .8 * FREE <= used < 1.02 * FREE and used + (normal or used / max(1, 32 - days)) * days > FREE: add("Free lookups, soon", False, "The free lookups are running out", f"{used:,} of {FREE:,} free lookups are used. At this pace the site log stops before {ends}", ["Nothing breaks: past the limit only the log pauses, not the internet on your devices.", "Turn on Cache Boost at NextDNS, and leave Apple's sites out of the profile on both devices, to need fewer."])
+        elif self.set and 0 < self.set.get("retention", KEPT * 86400) < 86400: add("Logging time", False, "NextDNS deletes the log too soon", "NextDNS keeps the site log for less than a day", ["Open my.nextdns.io, Settings, Logs, and set Retention to 1 week."])
+        if .97 * FREE <= used < 1.1 * FREE and quiet > 3 * 3600: add("Free lookups", True, "The free lookups are used up", f"The {FREE:,} free lookups are used up. The site log is paused until {ends}", [f"Nothing breaks: the log starts again by itself on {ends}.", "To need fewer: Cache Boost at NextDNS."])
+        elif .8 * FREE <= used < 1.02 * FREE and used + (normal or used / max(1, 32 - days)) * days > FREE: add("Free lookups, soon", False, "The free lookups are running out", f"{used:,} of {FREE:,} free lookups are used. At this pace the site log stops before {ends}", ["Nothing breaks: past the limit only the log pauses, not the internet on your devices.", "To need fewer: Cache Boost at NextDNS."])
         if not any(p[1] for p in out) and now - (s.get("nx_ok") or 0) < 900:
             on = {d["name"]: d["on"] for d in self.e.devices.view(5)} if getattr(self.e, "devices", None) and any(now - t > 12 * 3600 for t in last.values()) else {}
             for d, t in last.items():
                 still, seen = now - t, (s.q("SELECT MAX(last) t FROM phone_flow WHERE device=?", d)[0]["t"] or 0) - t; soon, late = (12, 48) if d == "phone" else (72, 168)
                 if seen > 7200 and still > 7200 or on.get(d) and still > soon * 3600 or still > late * 3600:
-                    add(f"{d} is quiet", True, "Nothing has come in for a while", f"Nothing from your {d} in the site log for {ago(still)}" + (", although it is in use" if seen > 7200 else ", although it is online" if on.get(d) else ""), [f"On the {d}, open Settings, General, VPN & Device Management, DNS. NextDNS must be chosen there. If it is missing, install its profile again.", "Another VPN switched on? It takes over the lookups while it runs.", f"Was the {d} off or not used all that time? Then all is well, and this closes by itself."])
+                    add(f"{d} is quiet", True, "Nothing has come in for a while", f"Nothing from your {d} in the site log for {ago(still)}" + (", although it is in use" if seen > 7200 else ", although it is online" if on.get(d) else ""), [f"On the {d}: Settings, General, VPN & Device Management, DNS. Choose NextDNS.", "Another VPN switched on? It takes over the lookups while it runs.", f"Was the {d} off or not used all that time? Then all is well, and this closes by itself."])
         other = s.get("nx_other") or {}
-        if other.get("n", 0) >= 50 and now - other.get("t", 0) < 86400: add("Unknown device", False, "", f"A device {'called ' + other['name'] if other.get('name') else 'without a name'} uses your site log. Its sites are not shown, because its name says neither iPhone nor iPad, but they use up the free lookups", ["Make a new profile at apple.nextdns.io with iPhone or iPad in the device name, and install it over the old one.", "Not one of your devices? Then somebody has your profile ID. Make a new profile at NextDNS and use that one."])
-        if self.names is False: add("Address of this Mac", False, "", "NextDNS does not know where this Mac is, so Mac Watcher may not open on your phone and iPad", [f"Open my.nextdns.io, Settings, Rewrites. Remove the old entry for this Mac, if there is one, and add: {(s.get('phone') or {}).get('host', '')} with the address {(self.me() or ['shown in the Tailscale app'])[0]}.", "Then close Mac Watcher on the device and open it again."])
+        if other.get("n", 0) >= 50 and now - other.get("t", 0) < 86400: add("Unknown device", False, "", f"A device {'called ' + other['name'] if other.get('name') else 'without a name'} uses your site log and its free lookups", ["Yours? Install a new profile from apple.nextdns.io with iPhone or iPad in its name.", "Not yours? Make a new NextDNS profile."])
+        if self.names is False: add("Address of this Mac", False, "", "NextDNS does not know where this Mac is, so Mac Watcher may not open on your phone and iPad", [f"my.nextdns.io, Settings, Rewrites. Add: {(s.get('phone') or {}).get('host', '')} with the address {(self.me() or ['shown in the Tailscale app'])[0]}.", "Then close Mac Watcher on the device and open it again."])
         return out
+
+    def back(self):
+        """When it was last turned on again."""
+        return max((z for _, z in self.e.s.get("offs") or []), default=0)
 
     def warn(self):
         """Says it once when something goes wrong and closes it by itself when it works again."""
@@ -144,14 +148,14 @@ class Lookups:
             r = self.ask(conf, "/logs", limit=1000, **{"from": int(start)}, **({"cursor": cursor} if cursor else {})); rows += r["data"]; cursor = ((r.get("meta") or {}).get("pagination") or {}).get("cursor")
             if not cursor: break
         new, keys, top, other = {}, [], last, dict(s.get("nx_other") or {})
-        if last and self.e.now() - max(last, s.get("nx_ok") or 0) > min(kept, KEPT * 86400) or cursor:
+        if last and self.e.now() - max(last, s.get("nx_ok") or 0, self.back()) > min(kept, KEPT * 86400) or cursor:
             t = lambda x: datetime.fromtimestamp(x).strftime("%-d %b, %H:%M"); s.event("gap", f"Site log: some sites after {t(last or start)} are missing, because " + ("there were too many to collect at once" if cursor else "this Mac was off for longer than NextDNS keeps them"))
         for r in rows:
             host, who = str(r.get("domain") or "").lower().rstrip("."), (r.get("device") or {}); d = device(who.get("name")); k = f"{r['timestamp']}|{who.get('id')}|{host}"; t = moment(r["timestamp"])
             top = max(top, t)
             keys.append((t, k))
             if k not in had and not d: other = dict(name=str(who.get("name") or "")[:40], n=(other.get("n", 0) if t - other.get("t0", 0) < 86400 else 0) + 1, t=max(t, other.get("t", 0)), t0=other.get("t0", t) if t - other.get("t0", 0) < 86400 else t)
-            if k in had or not d or len(host) > 253 or not SITE.fullmatch(host) or host.endswith((".arpa", ".local")): continue
+            if k in had or not d or self.e.was_off(t) or len(host) > 253 or not SITE.fullmatch(host) or host.endswith((".arpa", ".local")): continue
             n = new.setdefault((d, midnight(t), host), [0, t, t]); n[0] += 1; n[1] = min(n[1], t); n[2] = max(n[2], t)
         def work():
             for (d, day, host), (n, a, z) in new.items():

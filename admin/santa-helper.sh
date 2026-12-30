@@ -3,10 +3,13 @@
 # (and any that Santa blocked), and who opened a file with saved passwords or cookies, to a file the owner can read. What was typed after a program's name is always removed.
 PATH=/usr/bin:/bin; export PATH; umask 077
 OUT="/Library/Application Support/mac-watch/programs.log"; LOG=/var/db/santa/santa.log
-trap 'kill $P 2>/dev/null; rm -f "$F"; exit 0' TERM INT; F=/var/run/mac-watch-santa.none
-while [ ! -f "$LOG" ]; do sleep 30 & P=$!; wait $P; done
+# True while the person at this Mac has switched Mac Watcher off. macOS itself keeps that, so there is no file somebody could plant.
+off() { u=$(stat -f %u /dev/console); [ "$u" != 0 ] && launchctl print-disabled "gui/$u" 2>/dev/null | grep -Eq '"local\.mac-watch" => (disabled|true)'; }
+trap 'kill $P $W 2>/dev/null; rm -f "$F"; exit 0' TERM INT; W=; F=/var/run/mac-watch-santa.none
+while off || [ ! -f "$LOG" ]; do sleep 30 & P=$!; wait $P; done
 mkfifo -m 600 "/var/run/mac-watch-santa.$$"; F="/var/run/mac-watch-santa.$$"
 tail -n 5000 -F "$LOG" > "$F" 2>/dev/null & P=$!
+( while ! off; do sleep 20; done; kill $P ) 2>/dev/null & W=$!          # switched off: this ends here, macOS starts it again, and it waits above
 SIZE=0; [ -f "$OUT" ] && SIZE=$(stat -f %z "$OUT")
 # Each program is written once an hour at most, and the file starts again at 5 MB.
 awk -v out="$OUT" -v size="$SIZE" -v max="${MAX:-5000000}" '
@@ -28,4 +31,4 @@ awk -v out="$OUT" -v size="$SIZE" -v max="${MAX:-5000000}" '
   if (size > max) { close(out); printf "" > out; close(out); size = 0 }
   print >> out; fflush(out); size += length($0) + 1
 }' < "$F"
-rm -f "$F"
+kill $W 2>/dev/null; rm -f "$F"

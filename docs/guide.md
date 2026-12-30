@@ -2,7 +2,7 @@
 
 How each part works, and how to set up the optional ones. For a first look, start with the [README](../README.md).
 
-[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Last view while the Mac sleeps](#last-view-while-the-mac-sleeps) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How amounts are counted](#how-amounts-are-counted) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Battery](#battery) · [Upkeep](#upkeep)
+[Keys and commands](#keys-and-commands) · [The switch](#the-switch) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Last view while the Mac sleeps](#last-view-while-the-mac-sleeps) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How amounts are counted](#how-amounts-are-counted) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Battery](#battery) · [Upkeep](#upkeep)
 
 ## Keys and commands
 
@@ -10,11 +10,22 @@ Keys: `f` full screen, `r` replay the day, `t` tree or globe, `b` board, `Esc` o
 
 `setup.sh` also builds the small companion app, `Mac Watch.app`. It sends the notifications, finds your city and, once you turn it on under System Settings, Privacy & Security, Full Disk Access, tells you about new app permissions.
 
-    ./mac-watch stop            stop it
+    ./mac-watch off             switch everything off, also after a restart
+    ./mac-watch on              and on again
+    ./mac-watch stop            stop it for now
     ./mac-watch login off       no longer start at login
     ./mac-watch phone off       close the way in for your devices
     ./mac-watch phone https     an app for them that also opens without this Mac
     ./mac-watch test-alert      check that notifications reach you
+
+## The switch
+
+The switch at the end of Settings, in the red danger zone, turns everything off and on: on this Mac, and on your iPhone and iPad with Tailscale on. While it is off the same switch is under the globe, with the last view above it.
+
+- Off means that nothing of Mac Watcher runs: no recording, no alerts, no messages, also after a restart. The Mac has to be awake to hear the switch.
+- macOS keeps the page's address meanwhile. It starts a small program only when somebody opens the page, which can show the last view and turn everything on. It leaves again after 20 seconds.
+- Nothing from that time is taken in afterwards, also not from other logs such as Little Snitch, Santa, NextDNS or Claude Code. The log says when it was off.
+- Little Snitch, Santa and Tailscale are programs of their own and go on. If you set up the admin helpers before this switch existed, run `sudo ./admin/update.sh` once, so that they pause too.
 
 ## What you see
 
@@ -204,6 +215,7 @@ Use this icon as your way in. If the Mac answers, it goes on to the live page wi
 | Tailscale off | amber | turn it on, and the page goes live by itself |
 | No internet | amber | this device is offline |
 | Mac Watcher stopped | red | the Mac is on, but Mac Watcher is not running |
+| Switched off | grey | you turned it off. The switch is right there |
 
 Green is only for what is live right now. A live page that loses the Mac says the same. The shortcut opens Safari. For full screen, use the [app that also opens without the Mac](#on-your-iphone-and-ipad). This save is often newer than the app's own copy, because it does not need the app to be open.
 

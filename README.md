@@ -21,7 +21,7 @@
 - **What Claude Code did:** [only what deserves a look](docs/guide.md#what-claude-code-did), with the exact command: secrets it opened, what it deleted, what left your Mac.
 - **Your iPhone and iPad:** the same page on both, and their own traffic too. The app [also opens without the Mac](docs/guide.md#on-your-iphone-and-ipad), with its last data and the reason.
 
-Every finding says what to do. Most of what is normal stays out of your way: only urgent things alert at once.
+One switch turns everything [off and on again](docs/guide.md#the-switch), from any of your devices. Every finding says what to do. Most of what is normal stays out of your way: only urgent things alert at once.
 
 <p align="center"><img src="docs/iphone.gif" alt="On an iPhone: the globe, a replay, and what to do about a finding" width="270"></p>
 

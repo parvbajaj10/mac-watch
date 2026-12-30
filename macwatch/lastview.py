@@ -148,9 +148,9 @@ class LastView:
     def late(self):
         """In words, when your iPhone has been getting an old picture for hours while this Mac was awake and online."""
         if not self.on() or self.clock() - self.good < LATE: return ""
-        if self.why == "page": return "The last view for your iPhone can no longer be made. An update of Mac Watcher may help"
+        if self.why == "page": return "The last view for your iPhone can no longer be made"
         if self.why in ("refused", "disk"): return "The last view for your iPhone can no longer be saved to iCloud Drive"
         if not self.e.s.q("SELECT 1 FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND f.bin>0 AND NOT r.near LIMIT 1", self.e.now() - 600): return ""
-        return "iCloud has not taken the last view for your iPhone for hours, so it shows an older one. Check that iCloud Drive is on and has space. Restarting the Mac usually helps"
+        return "iCloud has not taken the last view for hours. Check iCloud Drive"
 
     def view(self): s = self.e.s; return dict(on=self.on(), ready=os.path.isdir(self.folder), saved=s.get("lastview_at"), sent=s.get("lastview_sent"), why=self.why, late=self.late())

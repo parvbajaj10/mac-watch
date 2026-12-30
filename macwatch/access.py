@@ -155,7 +155,8 @@ def own(path, args):
     """Mac Watcher's own startup items, by exact place and command: a name alone could be borrowed."""
     n = os.path.basename(path)
     return (path in ("/Library/LaunchDaemons/local.mac-watch.snitch.plist", "/Library/LaunchDaemons/local.mac-watch.santa.plist") and args == ["/bin/sh", f"/Library/PrivilegedHelperTools/mac-watch-{n.split('.')[2]}.sh"]
-            or path == os.path.expanduser("~/Library/LaunchAgents/local.mac-watch.plist") and args == [os.path.join(ROOT, "mac-watch"), "run"])
+            or path == os.path.expanduser("~/Library/LaunchAgents/local.mac-watch.plist") and args == [os.path.join(ROOT, "mac-watch"), "run"]
+            or path == os.path.expanduser("~/Library/LaunchAgents/local.mac-watch.door.plist") and args == [os.path.join(ROOT, "mac-watch"), "door"])
 
 
 def firewall_state(text):

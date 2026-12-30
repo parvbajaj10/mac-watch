@@ -144,7 +144,9 @@ class Agents:
             own = d["type"] == "custom-title"; t = safe(d.get("customTitle") if own else d.get("aiTitle"), 120)
             return [("INSERT INTO agent_sessions(id,title,named) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, named=excluded.named WHERE excluded.named>=named", sid, t, int(own))] if t else []
         if d.get("type") not in ("user", "assistant") or not d.get("timestamp"): return []
-        ts, sub = stamp(d["timestamp"]), int(bool(d.get("isSidechain"))); risky = MAYBE_RAW.search(raw)
+        ts, sub = stamp(d["timestamp"]), int(bool(d.get("isSidechain")))
+        if self.e.was_off(ts): return []
+        risky = MAYBE_RAW.search(raw)
         def flag(kind, what, step="", line=0): out.append(("INSERT INTO agent_flags VALUES(?,?,?,?,?,?,?,1,?,?,?) ON CONFLICT DO UPDATE SET n=n+1, last=MAX(last,excluded.last), step=excluded.step, line=excluded.line, file=excluded.file, at=excluded.at, size=excluded.size", sid, kind, safe(what, 240), step, line, ts, ts, path, at, len(raw)))
         def scan(text, step="", typed=False, rows=()):
             for n, end in leaks(text, typed) if risky else (): flag("leak", f"{n}{' ending in ' + end if end else ''} is in the chat", step, next((k for k, l in enumerate(rows) if (n, end) in leaks(l, typed)), 0))

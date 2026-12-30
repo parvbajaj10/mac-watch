@@ -57,7 +57,7 @@ def regular(times):
 class Engine:
     def __init__(self, store, geo, feeds, publish=lambda m: None, now=time.time, live=True):
         self.s, self.geo, self.feeds, self.publish, self.now = store, geo, feeds, publish, now
-        self.upto = None
+        self.upto = self.offs = None
         self.halts = None          # what is blocked now, filled at the first sample
         self.procs, self.known, self.where = Procs(), Known(store), {}
         self.lock = threading.RLock()
@@ -192,7 +192,7 @@ class Engine:
         return ""
 
     def tester(self, ts, path, by):
-        self.agent("blame", "tester", ts, 0); self.finding(ts, "tester", "look", "Playwright's test browser", "", "", f"Playwright's test browser ran, started by {by}. It is made for testing web pages and carries no developer's signature", detail=path)
+        self.agent("blame", "tester", ts, 0); self.finding(ts, "tester", "look", "Playwright's test browser", "", "", f"Playwright's test browser ran, started by {by}", detail=path)
 
     def settle(self):
         """A test browser is often gone before its starter could be read. Little Snitch may still name it. If nobody can within 45 seconds, it is urgent after all."""
@@ -207,6 +207,7 @@ class Engine:
 
     def read(self, r, sure=False):
         """From Santa: a program opened the file where a browser keeps passwords or cookies. The browser itself and macOS's own services never get here."""
+        if self.was_off(r["ts"]): return
         from .access import runner
         if not sure:
             if r["ts"] <= self.read_before: return
@@ -291,8 +292,14 @@ class Engine:
             every = f"{round(gap / 60)} minutes" if gap >= 90 else f"{round(gap)} seconds"
             self.finding(ts, "beat", "look", app_name(path), host, rem["remote"], f"{app_name(path)}, a program without a known developer, contacts {host} about every {every}")
 
+    def was_off(self, t):
+        """True for a moment in which you had switched Mac Watcher off. Other logs may cover it, but it is not taken in."""
+        if self.offs is None: self.offs = self.s.get("offs") or []
+        return any(a <= t <= z for a, z in self.offs)
+
     def program(self, p):
         """From Santa: a program without a known developer ran, online or not. Things you build yourself do too, so only downloads raise a finding."""
+        if self.was_off(p["ts"]): return
         home = os.path.expanduser("~")
         with self.lock:
             new = self.s.x("INSERT OR IGNORE INTO programs VALUES(?,?,?,?,?)", p["path"], p["url"], int(p["blocked"]), p["ts"], p["ts"]).rowcount == 1
@@ -401,7 +408,7 @@ class Engine:
     def simulator(self, ts, app):
         """Apple's own programs in the iOS Simulator share one card. A test starts dozens of them at once."""
         old = (self.s.q("SELECT detail FROM findings WHERE kind='simulator' AND app='iOS Simulator' AND value=''") or [None])[0]; names = set((old["detail"] or "").splitlines()) if old else set(); names.add(self.known.base(app)); n = len(names)
-        why = f"The iOS Simulator went online. {n} of Apple's own programs in it {'have' if n > 1 else 'has'} used the internet so far"; detail = "\n".join(sorted(names, key=str.lower))
+        why = f"The iOS Simulator went online, {n} Apple program{'s' if n > 1 else ''} so far"; detail = "\n".join(sorted(names, key=str.lower))
         self.finding(ts, "simulator", "look", "iOS Simulator", "", "", why, detail=detail); self.s.x("UPDATE findings SET why=?, detail=? WHERE kind='simulator' AND app='iOS Simulator' AND value=''", why, detail)
 
     def gather(self):

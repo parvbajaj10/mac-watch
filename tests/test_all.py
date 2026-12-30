@@ -436,7 +436,7 @@ class Additions(unittest.TestCase):
     def test_tailscale_sign_out_is_told_in_time(self):
         now = 1_800_000_000; day = lambda d: datetime.datetime.fromtimestamp(now + d * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"); P = lambda n, os_, k, u=1: dict(DNSName=n + ".x.", OS=os_, UserID=u, **({"KeyExpiry": k} if k else {}))
         s = dict(Self=P("mac", "macOS", day(24)), Peer=dict(a=P("iphone1", "iOS", day(200)), b=P("ipad1", "iOS", day(-5)), c=P("x", "iOS", day(3), 2), d=P("tv", "tvOS", ""))); e, c = engine(now); D_ = D.Devices(e, lambda: types.SimpleNamespace(returncode=0, stdout=json.dumps(s))); F = lambda: [(f["value"], f["status"]) for f in e.s.q("SELECT * FROM findings WHERE kind='expiry'")]
-        D_.expiring(); self.assertEqual(F(), []); e.s.set("phone", dict(host="x")); D_.expiring(); self.assertEqual(F(), [("Mac", "open")]); self.assertIn("iPhone and iPad", e.s.q("SELECT why FROM findings")[0]["why"]); self.assertIn("Disable key expiry", V.todo(e.s.q("SELECT * FROM findings")[0])[0])
+        D_.expiring(); self.assertEqual(F(), []); e.s.set("phone", dict(host="x")); D_.expiring(); self.assertEqual(F(), [("Mac", "open")]); self.assertIn("signs out your Mac on", e.s.q("SELECT why FROM findings")[0]["why"]); self.assertIn("Disable key expiry", V.todo(e.s.q("SELECT * FROM findings")[0])[0])
         del s["Self"]["KeyExpiry"]; D_.expiring(); self.assertEqual(F(), [("Mac", "open")]); c[0] += 86401; D_.ask = lambda: None; D_.expiring(); self.assertEqual(F(), [("Mac", "open")]); D_.ask = lambda: types.SimpleNamespace(returncode=0, stdout=json.dumps(s)); D_.expiring(); self.assertEqual(F(), [("Mac", "over")])
     def test_log_stays_small(self):
         from macwatch.__main__ import trim
@@ -894,7 +894,7 @@ class Through(unittest.TestCase):
 
     def test_unreadable_capture_leaves_wifi(self):
         e, _ = engine(1_800_000_000); e.s.set("phones", {"phone": "x"}); l = LV.Live(e); e.live = l; e.began = 0; old = {k: getattr(LV, k) for k in ("attached", "record", "address", "exit_addresses", "Tap", "Link")}; self.addCleanup(lambda: [setattr(LV, k, v) for k, v in old.items()]); went = []
-        LV.attached, LV.record, LV.address, LV.exit_addresses, LV.Link = (lambda: []), (lambda u: {"a": 1}), (lambda d: "192.168.1.5"), (lambda d: {self.ME}), (lambda *a: types.SimpleNamespace(close=lambda: None)); l.wifi = lambda d, link: went.append(d); said = lambda: any("Tailscale" in x for x in V.health(e, time.time()))
+        LV.attached, LV.record, LV.address, LV.exit_addresses, LV.Link = (lambda: []), (lambda u: {"a": 1}), (lambda d: "192.168.1.5"), (lambda d: {self.ME}), (lambda *a: types.SimpleNamespace(close=lambda: None)); l.wifi = lambda d, link: went.append(d); said = lambda: any("only seen by cable" in x for x in V.health(e, time.time()))
         l.asked["phone"] = time.time() + 1e6
         def gone(): raise FileNotFoundError("no Tailscale")
         for tap in (lambda: old["Tap"](("/bin/echo", "x" * 40)), lambda: old["Tap"](("/usr/bin/true",)), gone):
@@ -1503,7 +1503,7 @@ class Leaks(unittest.TestCase):
     def test_only_sites_you_use(self):
         e, c, B = self.make(self.one("Shop", "example.com"), self.one("Chat", "chat.org", lost=["Names"]), self.one("Other", "other.com"), self.one("Old", "example.com", 400), self.one("Spam", "example.com", IsSpamList=True), self.one("Fake", "example.com", IsFabricated=True), self.one("NoSite", "")); B.tick()
         self.assertEqual(self.cards(e), [("Chat", "look", "Chat"), ("Shop", "danger", "Shop")]); w = {f["value"]: f for f in e.s.q("SELECT * FROM findings WHERE kind='breach'")}; self.assertIn("Passwords leaked", w["Shop"]["why"]); self.assertIn("No passwords leaked", w["Chat"]["why"]); self.assertIn("Contacted by your phone", w["Chat"]["detail"]); self.assertIn("Accounts: 1,234,567", w["Shop"]["detail"]); self.assertEqual(e.notices()[0]["title"], "A site you use leaked passwords")
-        self.assertIn("Change its password", V.todo(w["Shop"])[0]); self.assertIn("not affected", V.todo(w["Chat"])[0])
+        self.assertIn("Change its password", V.todo(w["Shop"])[0]); self.assertIn("password is safe", V.todo(w["Chat"])[0])
     def test_said_once_even_after_you_dealt_with_it(self):
         e, c, B = self.make(self.one("Shop", "example.com")); B.tick(); e.answer(e.s.q("SELECT id FROM findings WHERE kind='breach'")[0]["id"], "done")
         for _ in range(30): c[0] += 3601; B.tick()
@@ -1550,7 +1550,7 @@ class Reviewed(unittest.TestCase):
     def test_date_inside_a_list(self):
         for text, want in (("# x\n# Last updated: 2026-03-04 14:28:39 UTC   #\n1.2.3.4\n", 1772634519), ("# Updated: 2026-12-29T00:10:11Z\n0.0.0.0 a.b\n", 1798503011), ('{"cidr":"1.2.3.0/24"}\n{"type":"metadata","timestamp":1798462604,"size":1}', 1798462604), ("#ip,ioc\n1.2.3.4,x\n", None), ("0.0.0.0 updated: 2026-01-01 00:00:00", None)): self.assertEqual(FD.dated(text), want, text)
         e, c = engine(self.T); e.began = 0; e.alerts_at = time.time(); one = dict(name="A", sure=True, updated=time.time(), stale=True, sleeps=False); e.feeds.status = [one, dict(one, name="B", sleeps=True), dict(one, name="C", sure=False), dict(one, name="D", stale=False)]; e.access = None; e.knock_fails = 0
-        self.assertEqual([h for h in V.health(e, time.time()) if "list" in h], ["Malware list no longer updated by its maker: A"])
+        self.assertEqual([h for h in V.health(e, time.time()) if "list" in h], ["Malware list no longer maintained: A"])
     def test_threatfox_only_certain_entries(self):
         R = lambda ioc, kind="domain", sure=100, hacked=False: dict(ioc=ioc, ioc_type=kind, confidence_level=sure, is_compromised=hacked); t = self.T
         got = FD.fox_lists([R("Evil.example.org."), R("maybe.example.org", sure=75), R("hacked.example.org", hacked=True), R("http://x.example.org/a", "url"), R("bad name"), R("203.0.114.9:443", "ip:port"), R("76.76.21.21:80", "ip:port", 50)], dict(foxsite=f"# Updated: x\n0.0.0.0 older.example.org # {t - 86400}\n0.0.0.0 gone.example.org # {t - 61 * 86400}\nrubbish\n"), t)
@@ -1743,7 +1743,7 @@ class Seeking(unittest.TestCase):
         for i in range(9000): self.s.line(f"[R{i}] DNSServiceQueryRecord START -- qname: x, qtype: A, flags: 0, client pid: 5 (a (b)), name hash: 1")
         self.assertLessEqual(len(self.s.asked), 4001)
     def test_silence_is_told(self):
-        said = lambda: any("no site lookups" in x for x in V.health(self.e, 1_800_000_000)); self.e.seek = self.s; self.t[0] = 3600; self.assertFalse(said()); self.t[0] = 4 * 3600; self.assertTrue(said()); self.ask(7, "ls", "1"); self.assertFalse(said())
+        said = lambda: any("Site lookups unseen" in x for x in V.health(self.e, 1_800_000_000)); self.e.seek = self.s; self.t[0] = 3600; self.assertFalse(said()); self.t[0] = 4 * 3600; self.assertTrue(said()); self.ask(7, "ls", "1"); self.assertFalse(said())
 
 
 TRICKY = r"""/bin/rm -rf ~/Mine/x
@@ -3700,7 +3700,7 @@ class Recorder(unittest.TestCase):
         A = self.A; self.put(A, self.ask(A, 0, "a"), self.use(A, 1, "t1", "mcp__terminal__run_in_terminal", command="sudo ls /x"), self.use(A, 2, "t2", "Bash", command="echo a\ngh repo create me/x \\\n  --public \\\n  --source .\necho b")); self.go(); f = {x["what"].split(":")[0]: x["line"] for x in self.g.view()["sessions"][0]["flags"]}
         self.assertEqual(f["Ran as administrator"], "sudo ls /x"); self.assertIn("--source .", f["Made code public"]); self.assertNotIn("echo b", f["Made code public"]); self.assertEqual(self.g.view()["commands"], 2)
     def test_a_changed_record_is_noticed(self):
-        self.assertFalse(self.g.deaf()); self.put(self.A, *self.bash("ls")); self.go(); self.e.began = 0; use = lambda: self.e.sample([row("claude", "1.1.1.1", bout=2_000_000)], ts=int(self.c[0])); use(); self.assertFalse(self.g.deaf()); self.c[0] += 5 * 86400; self.assertFalse(self.g.deaf()); use(); self.assertTrue(self.g.deaf()); self.assertTrue(any("Claude Code is in use" in x for x in V.health(self.e, time.time())))
+        self.assertFalse(self.g.deaf()); self.put(self.A, *self.bash("ls")); self.go(); self.e.began = 0; use = lambda: self.e.sample([row("claude", "1.1.1.1", bout=2_000_000)], ts=int(self.c[0])); use(); self.assertFalse(self.g.deaf()); self.c[0] += 5 * 86400; self.assertFalse(self.g.deaf()); use(); self.assertTrue(self.g.deaf()); self.assertTrue(any("Claude Code's record" in x for x in V.health(self.e, time.time())))
     def test_forgets_after_ninety_days(self):
         self.put(self.A, self.ask(self.A, 0, "a"), self.use(self.A, 1, "a1", "Bash", command="x")); self.go(); self.g.prune(self.T + 100); self.assertEqual([self.e.s.q(f"SELECT COUNT(*) n FROM {t}")[0]["n"] for t in ("agent_sessions", "agent_steps")], [0, 0])
     def test_looks_back_once(self):
@@ -3849,6 +3849,62 @@ class Unblocking(unittest.TestCase):
     def test_older_blocks_are_taken_over_once(self):
         d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup); p = os.path.join(d.name, "a.db"); s = Store(p); s.x("INSERT INTO flows VALUES(60,'App','1.1.1.1',443,'tcp',0,0,0,2)"); s.x("INSERT INTO flows VALUES(60,'App','1.1.1.1',443,'udp',0,0,0,3)"); s.x("INSERT INTO hosts VALUES('App','1.1.1.1','a.example',60)"); s.x("DELETE FROM meta WHERE k='stops'"); s.db.close()
         for _ in range(2): s = Store(p); self.assertEqual([tuple(r.values()) for r in s.q("SELECT * FROM stops")], [(60, "App", "1.1.1.1", "a.example", 5, None)]); s.x("DELETE FROM flows"); s.db.close()
+class OffSwitch(unittest.TestCase):
+    """Off means that nothing runs, and that nothing from that time is taken in later."""
+    def setUp(self):
+        from macwatch import power as PW; self.P = PW; d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup); self.d = d.name; old = {k: getattr(PW, k) for k in ("FLAG", "LAST", "FOLDER", "DATA", "ctl", "companion", "busy", "keep", "quiet")}; self.addCleanup(lambda: [setattr(PW, k, v) for k, v in old.items()])
+        PW.DATA = PW.FOLDER = self.d; PW.FLAG, PW.LAST = self.d + "/off.json", self.d + "/last.json"; self.ran = []; PW.ctl = lambda *a: self.ran.append(a) or types.SimpleNamespace(returncode=0, stdout="", stderr=""); PW.companion = lambda: self.ran.append(("companion",)); PW.busy = lambda p: False; PW.keep = lambda *a: self.ran.append(("keep",)); PW.quiet = lambda f, m=0: True
+    def test_off_and_on(self):
+        import plistlib; P = self.P; job = f"gui/{os.getuid()}/"; self.assertIsNone(P.state()); self.assertTrue(P.off(8787, lambda: self.ran.append(("halt",)))); self.assertAlmostEqual(P.state()["at"], time.time(), delta=5); self.assertEqual(os.stat(P.FLAG).st_mode & 0o777, 0o600)
+        order = [r[0] if len(r) < 2 else r[:2] for r in self.ran]; self.assertLess(order.index("keep"), order.index(("disable", job + P.MAIN))); self.assertLess(order.index(("bootout", job + P.MAIN)), order.index("companion")); self.assertIn("halt", order); self.assertLess(order.index("halt"), order.index(("enable", job + P.DOOR)))      # the last view first, the door last
+        with open(P.plist(P.DOOR), "rb") as f: x = plistlib.load(f)
+        self.assertEqual((x["ProgramArguments"], x["Sockets"]["Listeners"]["SockNodeName"], x.get("RunAtLoad"), x.get("KeepAlive")), ([P.PROGRAM, "door"], "127.0.0.1", None, None)); self.assertTrue(A.own(os.path.expanduser("~/Library/LaunchAgents/local.mac-watch.door.plist"), x["ProgramArguments"])); self.assertFalse(P.off(8787, lambda: 1 / 0))      # nothing runs until somebody knocks, only this Mac can, and it is no strange startup item
+        import macwatch.store as ST; real = ST.Store; s = real(":memory:"); s.set("snitch_upto", 5); keep = types.SimpleNamespace(get=s.get, set=s.set, event=s.event, db=types.SimpleNamespace(close=lambda: None)); ST.Store = lambda: keep; P.write(P.FLAG, '{"at": 1000}')
+        try: self.assertTrue(P.on(8787, lambda p: self.ran.append(("start", p))))
+        finally: ST.Store = real
+        self.assertIsNone(P.state()); self.assertEqual(self.ran[-1], ("start", 8787)); self.assertEqual(s.get("offs")[0][0], 1000); self.assertGreater(s.get("snitch_upto"), 1000); self.assertIsNone(s.get("alive")); self.assertIn("was switched off from", s.q("SELECT text FROM events")[0]["text"]); self.assertFalse(P.on(8787, None))
+        P.write(P.FLAG, "junk"); self.assertIsNotNone(P.state())          # a damaged note still means off
+    def test_nothing_of_that_time_is_taken_in(self):
+        e, _ = engine(5000); e.s.set("offs", [[1000, 2000]]); self.assertEqual([e.was_off(x) for x in (999, 1000, 1500, 2000, 2001)], [False, True, True, True, False])
+        p = lambda ts: dict(path="/Users/me/Downloads/x", url="http://x", blocked=False, signed=False, ts=ts); e.program(p(1500)); self.assertEqual(e.s.q("SELECT * FROM programs"), []); e.program(p(3000)); self.assertEqual(len(e.s.q("SELECT * FROM programs")), 1)
+    def test_the_door(self):
+        import http.client, socket as SK; P = self.P; k = SK.socket(); k.bind(("127.0.0.1", 0)); k.listen(8); port = k.getsockname()[1]; asked, later = [], (P.later, P.usable); P.later, P.usable = (lambda *a: asked.append(a)), (lambda p: True); self.addCleanup(lambda: (setattr(P, "later", later[0]), setattr(P, "usable", later[1])))
+        e = types.SimpleNamespace(s=types.SimpleNamespace(get=lambda k, d=None: None, set=lambda *a: 1 / 0), off=dict(at=7), seen=0); srv = V.serve(e, V.Hub(), port, key="k" * 40, who=lambda p: "", sock=k); threading.Thread(target=srv.serve_forever, daemon=True).start(); self.addCleanup(lambda: (srv.shutdown(), srv.server_close())); me = dict(Host=f"127.0.0.1:{port}", Cookie="mac_watch=" + V.sign("k" * 40, "browser"))
+        def ask(path, body=None, **h):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5); c.request("POST" if body is not None else "GET", path, json.dumps(body) if body is not None else None, h); r = c.getresponse(); b = r.read(); c.close(); return r.status, b
+        self.assertEqual(ask("/", **me)[0], 200); self.assertEqual(ask("/favicon.ico", **me), (503, P.DOT)); self.assertEqual(json.loads(ask("/api/power", **me)[1]), dict(on=False, at=7)); self.assertEqual([ask(p, **me)[0] for p in ("/api/state", "/api/findings", "/api/last", "/api/live")], [503] * 4)
+        P.write(P.LAST, '{"at": 5}'); real = V.DATA; V.DATA = self.d
+        try: self.assertEqual(ask("/api/last", **me), (200, b'{"at": 5}')); self.assertEqual(ask("/api/last", Host=me["Host"])[0], 401); self.assertEqual(ask("/", Host="evil.example")[0], 403)
+        finally: V.DATA = real
+        go = {**me, "X-Mac-Watch": "1", "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"}; self.assertEqual([ask("/api/power", dict(on=True), **me)[0], ask("/api/power", dict(on=True), **{**go, "Cookie": ""})[0], ask("/api/power", dict(on="x"), **go)[0], ask("/api/home", dict(auto=True), **go)[0]], [403, 401, 503, 503]); self.assertEqual(asked, []); self.assertEqual(ask("/api/power", dict(on=False), **go)[0], 200); self.assertEqual(asked, []); self.assertEqual(ask("/api/power", dict(on=True), **go)[0], 200); self.assertEqual(asked, [("on", port)])      # only from this page, only by you, and only on
+    def test_nothing_gets_lost_when_the_power_goes(self):
+        P = self.P; job = f"gui/{os.getuid()}/"; seen = []; P.ctl = lambda *a: (self.ran.append(a), seen.append((a, os.path.exists(P.FLAG))))[0] or types.SimpleNamespace(returncode=0, stderr="")
+        P.write(P.FLAG, '{"at": 9}'); P.settle(8787); self.assertIn(("bootstrap", f"gui/{os.getuid()}", P.plist(P.DOOR)), self.ran); self.assertIn(("disable", job + P.MAIN), self.ran); self.assertNotIn("start", [r[0] for r in self.ran])          # the note says off, so it becomes off
+        import macwatch.store as ST; real = ST.Store; s = real(":memory:"); ST.Store = lambda: types.SimpleNamespace(get=s.get, set=s.set, event=s.event, db=types.SimpleNamespace(close=lambda: None)); seen.clear()
+        try: P.on(8787, lambda p: None)
+        finally: ST.Store = real
+        self.assertEqual([had for a, had in seen if a == ("enable", job + P.MAIN)], [True])          # the note only goes once the program would start after a restart
+    def test_a_second_copy_has_no_switch(self):
+        import http.client, socket as SK; P = self.P; self.assertEqual([P.usable(8787), P.usable(8790)], [True, False]); k = SK.socket(); k.bind(("127.0.0.1", 0)); k.listen(8); port = k.getsockname()[1]; asked, later = [], P.later; P.later = lambda *a: asked.append(a); self.addCleanup(lambda: setattr(P, "later", later)); e, _ = engine(5000)
+        srv = V.serve(e, V.Hub(), port, key="k" * 40, who=lambda p: "", sock=k); threading.Thread(target=srv.serve_forever, daemon=True).start(); self.addCleanup(lambda: (srv.shutdown(), srv.server_close())); h = {"Host": f"127.0.0.1:{port}", "Cookie": "mac_watch=" + V.sign("k" * 40, "browser"), "X-Mac-Watch": "1", "Origin": f"http://127.0.0.1:{port}"}; got = []
+        for m, b in (("GET", None), ("POST", '{"on": false}')): c = http.client.HTTPConnection("127.0.0.1", port, timeout=5); c.request(m, "/api/power", b, h); r = c.getresponse(); r.read(); c.close(); got.append(r.status)
+        self.assertEqual((got, asked), ([404, 400], []))
+    def test_the_door_is_tried_again(self):
+        P, n = self.P, []; real, P.time.sleep = time.sleep, lambda x: None
+        try: P.ctl = lambda *a: n.append(a[0]) or types.SimpleNamespace(returncode=0 if a[0] != "bootstrap" or n.count("bootstrap") > 3 else 5, stderr="busy"); self.assertTrue(P.hang(8787)); self.assertEqual(n.count("bootstrap"), 4)
+        finally: P.time.sleep = real
+    def test_two_devices_at_once(self):
+        P, busy, most = self.P, [], []
+        def slow(*a): busy.append(1); most.append(len(busy)); time.sleep(.15); busy.pop()
+        P.keep = slow; got = []; T = [threading.Thread(target=lambda: got.append(P.off(8787, lambda: None))) for _ in range(3)]; [x.start() for x in T]; [x.join() for x in T]; self.assertEqual((sorted(got), max(most)), ([False, False, True], 1))
+    def test_days_of_being_off_are_no_alarm(self):
+        now = 1_800_000_000; e, c = engine(now); L = K.Lookups(e); s = e.s; s.set("nx_ok", now); s.x("INSERT INTO phone_dns VALUES('phone',1,'a.example',1,?,?)", now - 5 * 86400, now - 5 * 86400); self.assertIn("phone is quiet", [p[0] for p in L.problems()]); s.set("offs", [[now - 5 * 86400, now - 60]]); self.assertEqual([p[0] for p in L.problems()], [])
+    def test_the_admin_helpers_pause(self):
+        for n in ("snitch", "santa"):
+            with open(os.path.join(V.ROOT, "admin", n + "-helper.sh")) as f: x = f.read()
+            self.assertIn("print-disabled", x); self.assertIn("while off", x); self.assertNotIn("eval", x)
+
+
 class Numbers(unittest.TestCase):
     """What the page says must be what was recorded, also when sites share an address, lists are long or the clocks change."""
     def setUp(self): self.now = max(int(time.time()), TR.midnight() + 7200); self.e, self.c = engine(self.now); self.s = self.e.s
@@ -3946,9 +4002,9 @@ class Simulators(unittest.TestCase):
     def cards(self, status="open"): return self.e.s.q("SELECT * FROM findings WHERE status=? ORDER BY id", status)
     def test_one_card_that_counts(self):
         for n in ("trustd", "apsd", "gamed", "trustd"): self.net(n)
-        f = self.cards(); self.assertEqual([(x["kind"], x["app"], x["level"]) for x in f], [("simulator", "iOS Simulator", "look")]); self.assertIn("3 of Apple's own programs", f[0]["why"]); self.assertEqual(len(f[0]["detail"].splitlines()), 3); self.assertNotIn("(iOS Simulator)", f[0]["detail"])
+        f = self.cards(); self.assertEqual([(x["kind"], x["app"], x["level"]) for x in f], [("simulator", "iOS Simulator", "look")]); self.assertIn("3 Apple programs", f[0]["why"]); self.assertEqual(len(f[0]["detail"].splitlines()), 3); self.assertNotIn("(iOS Simulator)", f[0]["detail"])
         self.assertIn("Xcode", V.todo(f[0])[0]); self.assertEqual(len(self.e.notices()), 1); self.net("swcd"); self.c[0] += 5 * 3600; self.assertEqual(self.e.notices(), [])      # it grows without calling again
-        self.e.answer(f[0]["id"], "normal"); self.net("akd"); self.assertEqual(self.cards(), []); self.assertIn("5 of", self.cards("normal")[0]["why"])
+        self.e.answer(f[0]["id"], "normal"); self.net("akd"); self.assertEqual(self.cards(), []); self.assertIn("5 Apple programs", self.cards("normal")[0]["why"])
     def test_look_alikes_and_malware_stay_apart(self):
         self.net("trustd"); self.net("fake"); self.net("x", path="/Users/me/RuntimeRoot/usr/libexec/trustd"); self.assertEqual(sorted(x["kind"] for x in self.cards()), ["new-app", "new-app", "simulator"])
         self.e.feeds.match = lambda ip, host="": dict(sure=True, what="Bad site", list="L", entry="6.6.6.6") if ip == "6.6.6.6" else None; self.net("trustd", ip="6.6.6.6"); self.assertEqual([(x["kind"], x["level"]) for x in self.cards() if x["level"] == "danger"], [("malware", "danger")])
@@ -3959,7 +4015,7 @@ class Simulators(unittest.TestCase):
             for p, want in ((self.REAL + "trustd", True), (self.REAL + "other", False), (self.REAL + "../../usr/libexec/trustd", False), ("iOSSimulator.Other/usr/libexec/trustd", False), (sim, True), (sim.replace("/usr/", "/../usr/"), False), ("/Users/me" + sim, False), ("/Library/Developer/CoreSimulator/Devices/1/data/Containers/Bundle/Application/2/Mine.app/Mine", False), ("", False)): self.assertEqual(S(p, [d]), want, p)
     def test_cards_from_before_are_gathered_once(self):
         now = EN.simulated; EN.simulated = lambda p: False; [self.net(n) for n in ("trustd", "apsd", "gamed")]; self.net("Mine", path="/Applications/Mine.app/Contents/MacOS/Mine"); self.assertEqual(len(self.cards()), 4); self.e.answer(self.cards()[0]["id"], "normal"); EN.simulated = now
-        self.e.hush(); self.assertEqual([x["kind"] for x in self.cards()], ["new-app", "simulator"]); self.assertEqual((len(self.cards("part")), len(self.cards("normal"))), (2, 1)); self.assertIn("2 of", self.cards()[1]["why"]); self.e.hush(); self.assertEqual(len(self.cards()), 2)      # what you answered stays as you answered it
+        self.e.hush(); self.assertEqual([x["kind"] for x in self.cards()], ["new-app", "simulator"]); self.assertEqual((len(self.cards("part")), len(self.cards("normal"))), (2, 1)); self.assertIn("2 Apple programs", self.cards()[1]["why"]); self.e.hush(); self.assertEqual(len(self.cards()), 2)      # what you answered stays as you answered it
 
 
 class OpenPorts(unittest.TestCase):
@@ -4028,7 +4084,7 @@ class Door(unittest.TestCase):
             for w in ("Little Snitch", "LuLu", ""):
                 V.wall = lambda: w
                 for k in kinds:
-                    t = said(k); self.assertEqual("Little Snitch" in t, w == "Little Snitch", (w, k)); self.assertEqual("In LuLu, add a rule for Odd" in t, w == "LuLu", (w, k)); self.assertEqual("LuLu is free" in t, w == "", (w, k)); self.assertNotIn("  ", t)
+                    t = said(k); self.assertEqual("Little Snitch" in t, w == "Little Snitch", (w, k)); self.assertEqual(" in LuLu." in t, w == "LuLu", (w, k)); self.assertEqual("such as LuLu" in t, w == "", (w, k)); self.assertNotIn("  ", t)
                 with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18787/api/lists", headers={"Cookie": self.cookie}), timeout=5) as r: self.assertEqual(json.load(r)["wall"], w)
         finally: V.wall = real
         have, V.os = V.os, types.SimpleNamespace(path=types.SimpleNamespace(exists=lambda p: p == "/Applications/LuLu.app"))

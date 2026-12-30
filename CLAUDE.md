@@ -35,6 +35,7 @@ To only look around: `/usr/bin/python3 tools/demo.py` shows invented data. It pr
 - The reason is in `data/mac-watch.log`. The page itself says which source is missing.
 - "This browser was not recognised": run `./mac-watch` once, it opens the page and lets that browser in.
 - No site names, only companies: normal without Little Snitch.
+- "Switched off": the person turned it off with the switch. `./mac-watch on` turns it on, but ask first.
 - Restart: `./mac-watch stop`, then `./mac-watch`. Update: `git pull`, then restart. Only if `helper/main.swift` changed: `./helper/build.sh`, and Full Disk Access has to be switched off and on again.
 
 ## Changing the code

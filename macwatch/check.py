@@ -6,9 +6,9 @@ HELPER = os.path.join(ROOT, "Mac Watch.app")
 MISSED = 300_000        # bytes nettop must have seen before silence from Little Snitch counts as missing something
 NAMES = {"snitch": "Little Snitch's log", "nettop": "macOS's own connection list", "sensors": "The camera, microphone and screen log", "santa": "The Santa link", "micro": "Micro Snitch",
          "access": "The checks of permissions, startup items and protections", "location": "The location reader", "upkeep": "The malware list updates", "knock": "The KnockKnock scan", "updates": "The update check", "places": "The check of backups and locations", "lookups": "The site log collector", "seek": "The count of lookups for sites that do not exist", "breaches": "The breach watch", "reach": "The link to your iPhone", "agents": "The agent recorder", "lastview": "The last view for your iPhone"}
-LOST = {"lastview": "The page your iPhone opens while this Mac sleeps is not being updated", "agents": "What Claude Code does is not linked to its sessions", "seek": "A program that tries many made-up sites goes unseen", "breaches": "Breaches at sites you use go unseen", "lookups": "The sites your phone and iPad look up are not being collected", "snitch": "Blocked connections, incoming connections and site names are missing. macOS's own list covers the rest until it is back",
-        "nettop": "Timing, and the stand-in for Little Snitch, are missing", "sensors": "Camera, microphone and screen use is not being recorded",
-        "santa": "Programs without a known developer are not being recorded", "micro": "A camera or microphone switching on without a named app goes unseen"}
+LOST = {"lastview": "It is not being updated", "agents": "Claude Code goes unseen", "seek": "Made-up sites go unseen", "breaches": "New breaches go unseen", "lookups": "Phone and iPad sites are not collected", "snitch": "Site names and blocks are missing",
+        "nettop": "Timing is missing", "sensors": "Camera and microphone use unseen",
+        "santa": "Unknown programs unseen", "micro": "Unnamed camera use unseen"}
 PROCESS = {"snitch": "littlesnitch log-traffic --stream", "santa": "/mac-watch-santa.sh", "micro": "/Micro Snitch.app/Contents/MacOS/Micro Snitch"}
 
 

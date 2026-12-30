@@ -3,7 +3,7 @@ import re
 from .guard import out
 
 WORDS = {0: "Open, without a password", 1: "WEP, which can be broken in minutes", 2: "The first WPA, which is outdated", 3: "WPA2", 4: "WPA3"}
-ADVICE = "Others nearby can follow which sites you visit, and read whatever is not encrypted"
+ADVICE = "Others nearby can see which sites you visit"
 
 
 def rank(name):
@@ -53,7 +53,7 @@ class Wifi:
         known = s.get("wifi") or {}; best = known.get(w["id"], -1)
         where = f"the network with router {w['router']}" if w["router"] else "this network"
         if r <= 2 and best >= 3:
-            self.e.alert("wifi", "danger", "Wi-Fi", w["id"] + " weaker", f"Your Wi-Fi is less protected than before: {where} used {WORDS[best]}, and now it is {WORDS[r][0].lower() + WORDS[r][1:] if r != 1 else WORDS[r]}. Someone may be imitating it")
+            self.e.alert("wifi", "danger", "Wi-Fi", w["id"] + " weaker", f"Your Wi-Fi is less protected than before: {where} used {WORDS[best]}, and now it is {WORDS[r][0].lower() + WORDS[r][1:] if r != 1 else WORDS[r]}")
         elif r <= 2:
             self.open = w["id"]; self.e.alert("wifi", "look", "Wi-Fi", w["id"], f"You joined Wi-Fi with weak protection. {WORDS[r]}. {ADVICE}")
         if r > best: known[w["id"]] = r; s.set("wifi", known)
