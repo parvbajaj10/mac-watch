@@ -1,5 +1,5 @@
 """Which of your own devices are connected through Tailscale right now."""
-import json, os, shutil, subprocess, threading, time
+import json, os, shutil, socket, ssl, subprocess, threading, time
 from datetime import datetime, timezone
 
 APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -75,6 +75,15 @@ class Devices:
         if due: self.job.join(wait)
         return self.now
 
+    @staticmethod
+    def certificate(way, look=None):
+        """When the certificate of the https address runs out. None without one, or when it could not be read."""
+        if not (way or {}).get("https"): return None
+        def ask():
+            with socket.create_connection((way["host"], 443), 10) as c, ssl.create_default_context().wrap_socket(c, server_hostname=way["host"]) as t: return t.getpeercert()["notAfter"]
+        try: return ssl.cert_time_to_seconds((look or ask)())
+        except (OSError, ValueError, KeyError, TypeError): return None
+
     def expiring(self):
         """Once a day. When Tailscale signs a device out, the page stops opening there without a word, and that can be prevented once and for good."""
         now = self.e.now(); s = self.e.s
@@ -85,8 +94,12 @@ class Devices:
         if got is None: return
         s.set("expiry_at", int(now)); by = {}
         for n, at in got: by[n] = min(at, by.get(n, at))
+        end = self.certificate(s.get("phone")); late = end and end - now < 10 * 86400
+        if late: self.e.alert("expiry", "look", "Tailscale", "certificate", f"The secure address of the app on your iPhone and iPad runs out on {datetime.fromtimestamp(end).day} {datetime.fromtimestamp(end):%B}, and Tailscale has not renewed it")
         for f in s.q("SELECT value FROM findings WHERE kind='expiry' AND status='open'"):
-            if f["value"] not in by: self.e.over("expiry", "Tailscale", f["value"], f"Tailscale no longer signs out your {f['value']} soon")
+            if f["value"] == "certificate":
+                if end and not late: self.e.over("expiry", "Tailscale", "certificate", "The secure address of the app was renewed")
+            elif f["value"] not in by: self.e.over("expiry", "Tailscale", f["value"], f"Tailscale no longer signs out your {f['value']} soon")
         for n, at in by.items():
             day = datetime.fromtimestamp(at); self.e.alert("expiry", "look", "Tailscale", n, f"Tailscale signs out your {n} on {day.day} {day:%B}. After that this page no longer opens on your {'iPhone and iPad' if n == 'Mac' else n}")
 

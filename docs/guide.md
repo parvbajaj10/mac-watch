@@ -13,6 +13,7 @@ Keys: `f` full screen, `r` replay the day, `t` tree or globe, `b` board, `Esc` o
     ./mac-watch stop            stop it
     ./mac-watch login off       no longer start at login
     ./mac-watch phone off       close the way in for your devices
+    ./mac-watch phone https     an app for them that also opens without this Mac
     ./mac-watch test-alert      check that notifications reach you
 
 ## What you see
@@ -161,7 +162,17 @@ Every company under Apps, and most findings, have an Explain button. It first sh
 
 ## On your iPhone and iPad
 
-`mac-watch phone on`, then open the address it prints in Safari with Tailscale on, Share, Add to Home Screen. Layouts are made for large iPhones and 11-inch iPads, both ways up. It is plain http on purpose: Tailscale already encrypts it, and an https certificate would put this Mac's name in a public register. The Mac has to be awake and mac-watch running. Notifications appear on the Mac; [urgent ones can also reach the iPhone](#urgent-alerts-on-your-iphone).
+`mac-watch phone on`, then open the address it prints in Safari with Tailscale on, Share, Add to Home Screen. Layouts are made for large iPhones and 11-inch iPads, both ways up. It is plain http by default: Tailscale already encrypts it, and an https certificate puts this Mac's name in a public register. With plain http the Mac has to be awake and mac-watch running, because iOS loads the page from the Mac each time. Notifications appear on the Mac; [urgent ones can also reach the iPhone](#urgent-alerts-on-your-iphone).
+
+**An app that also opens without the Mac.** With https, iOS lets the app keep a copy of itself. It then always opens in full screen, also with the Mac asleep, with Tailscale off or without internet. It shows the data from the last time you had it open, says why it is not live, and goes live by itself.
+
+1. On Tailscale's [Machines page](https://login.tailscale.com/admin/machines), open the three dots next to this Mac, choose Edit machine name, untick Auto-generate from OS hostname and give it a neutral name such as `mac`. Do this first: the next step makes the name public for good. Icons and other programs that use the old name stop working.
+2. On the [DNS page](https://login.tailscale.com/admin/dns), under HTTPS Certificates, choose Enable HTTPS.
+3. Run `./mac-watch phone https`. It prints the new address. It still opens only on your own Tailscale devices.
+4. Do your iPhone or iPad use NextDNS? Then it may answer the name instead of Tailscale, and Safari says that the server cannot be found. In NextDNS, under Settings, Rewrites, add the new address, without `https://`, with this Mac's Tailscale IP address as the answer. The app then says "Mac not reachable" instead of "Tailscale off", because the name is always known.
+5. Open the address in Safari, Share, Add to Home Screen. Open the new icon once and leave it open for ten seconds, so that it can keep its copy. Delete the old icon.
+
+The copy holds the same data as the [last view](#last-view-while-the-mac-sleeps): no flagged commands, settings or keys, and your home rounded to about 10 km. It is renewed at most every ten minutes while you look. Tailscale renews the certificate by itself; if it does not, you get a card ten days before it runs out. `./mac-watch phone on` goes back to plain http.
 
 Each of your Tailscale devices is a light on the outer ring. Grey and still means not connected. Tap one to see its own view.
 
@@ -189,12 +200,12 @@ Use this icon as your way in. If the Mac answers, it goes on to the live page wi
 | Corner | Colour | Meaning |
 |---|---|---|
 | Live | green | the live page |
-| Mac not reachable | grey | asleep, switched off, or Tailscale is off |
+| Mac not reachable | amber | asleep, switched off, or Tailscale is off |
 | Tailscale off | amber | turn it on, and the page goes live by itself |
 | No internet | amber | this device is offline |
 | Mac Watcher stopped | red | the Mac is on, but Mac Watcher is not running |
 
-Green is only for what is live right now. A live page that loses the Mac says the same and offers the last view. An icon made with Add to Home Screen in Safari cannot do this: iOS loads that page from the Mac each time.
+Green is only for what is live right now. A live page that loses the Mac says the same. The shortcut opens Safari. For full screen, use the [app that also opens without the Mac](#on-your-iphone-and-ipad). This save is often newer than the app's own copy, because it does not need the app to be open.
 
 - Safari shows the globe with the last minutes of traffic, the replay of the day, Review, Apps, History, Access and Updates. It says when it was saved. Nothing can be changed there. The shortcut does not work on a Mac.
 - Left out: flagged commands, settings, and every value in `.env`. Home is rounded to about 10 km. The page may ask one address, this Mac's name inside your own Tailscale network, and only whether it answers. Everything else is refused.

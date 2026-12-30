@@ -19,7 +19,7 @@
 - **Security holes:** out of date apps and packages, with buttons to update them.
 - **Data breaches:** at sites your apps contacted.
 - **What Claude Code did:** [only what deserves a look](docs/guide.md#what-claude-code-did), with the exact command: secrets it opened, what it deleted, what left your Mac.
-- **Your iPhone and iPad:** the same page on both, and their own traffic too. While your Mac sleeps or cannot be reached, they open [the last view](docs/guide.md#last-view-while-the-mac-sleeps).
+- **Your iPhone and iPad:** the same page on both, and their own traffic too. The app [also opens without the Mac](docs/guide.md#on-your-iphone-and-ipad), with its last data and the reason.
 
 Every finding says what to do. Most of what is normal stays out of your way: only urgent things alert at once.
 

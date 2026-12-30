@@ -136,5 +136,3 @@ a.go{display:inline-block;padding:9px 14px;border-radius:6px;font:600 12px var(-
 #labels .tiny{font-size:10.5px}#labels .tiny b{font-weight:500;color:#b9c9c0}#labels .tiny.amber b{color:#ffcf7d}
 .back,.back:hover,.back:active{background:none!important;border:0!important;box-shadow:none!important}#board .back{margin-right:0!important}
 .howto{margin:2px 0 14px}.howto ol{margin:6px 0 10px;padding:0 16px 0 34px;font-size:13px;color:#bccac2}
-#using div.calm{border-color:var(--line);background:rgba(14,26,20,.62);color:#a9b6af}
-#using div button.link{display:block;margin-top:6px;padding:6px 0;font-size:13px;color:var(--fg)}

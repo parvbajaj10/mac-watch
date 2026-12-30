@@ -27,7 +27,7 @@ from .seek import Seek
 def main():
     ap = argparse.ArgumentParser(prog="mac-watch")
     ap.add_argument("command", nargs="?", default="open", choices=["open", "run", "stop", "import", "login", "phone", "test-alert"])
-    ap.add_argument("file", nargs="?", help="import: a file saved from 'littlesnitch log-traffic'.  login and phone: on or off")
+    ap.add_argument("file", nargs="?", help="import: a file saved from 'littlesnitch log-traffic'.  login: on or off.  phone: on, off, or https for an app that also opens without this Mac")
     ap.add_argument("--port", type=int, default=8787)
     a = ap.parse_args()
     url = f"http://127.0.0.1:{a.port}"
@@ -58,7 +58,7 @@ def main():
     if a.command == "import":
         return load(e, a.file)
     srv = serve(e, hub, a.port)
-    if store.get("phone") and store.get("phone_path") != phone_path(secret()): threading.Thread(target=phone, args=("on", a.port, store, True), daemon=True).start()      # the private path changed
+    if store.get("phone") and store.get("phone_path") != phone_path(secret()): threading.Thread(target=phone, args=("https" if store.get("phone").get("https") else "on", a.port, store, True), daemon=True).start()      # the private path changed
     stop = threading.Event(); alive, now = store.get("alive"), int(time.time())
     waiting = [(alive, now)]
     def snitch():
@@ -149,26 +149,32 @@ def login(want):
 
 def phone(want, port, store=None, quiet=False):
     """Shows the page on your own iPhone and iPad through Tailscale. It is never public.
-    Plain http on purpose: Tailscale already encrypts everything between your devices, and an https certificate would
-    put this Mac's name in a public register for good."""
+    on: plain http, because Tailscale already encrypts everything between your devices, and an https certificate puts
+    this Mac's Tailscale name in a public register for good. https: your own choice, once Tailscale may make certificates.
+    Only then iOS lets the app keep a copy of itself, so that it also opens while this Mac cannot be reached."""
     import json
     store, run = store or Store(), tailscale
     now = store.get("phone")
-    if want not in ("on", "off"):
-        return print(f"Phone access: http://{now['host'].split('.')[0]}" if now else "Phone access is off.  Turn it on with: mac-watch phone on")
+    if want not in ("on", "off", "https"):
+        return print(f"Phone access: https://{now['host']}" if now and now.get("https") else f"Phone access: http://{now['host'].split('.')[0]}" if now else "Phone access is off.  Turn it on with: mac-watch phone on")
     if want == "off":
-        store.set("phone", None); r = run("serve", "--http=80", "off")
+        store.set("phone", None); run("serve", "--https=443", "off"); run("serve", "--http=80", "off")
         return print("Phone access is off.")
     r = run("status", "--json")
     s = json.loads(r.stdout) if r and r.returncode == 0 else {}
     if s.get("BackendState") != "Running":
         return print("Open the Tailscale app on this Mac and sign in, then run this again.")
     me = s["Self"]; host = me["DNSName"].rstrip("."); user = s["User"][str(me["UserID"])]["LoginName"]
-    r = run("serve", "--bg", "--http=80", f"http://127.0.0.1:{port}{phone_path(secret())}")
+    safe = want == "https"
+    if safe and host not in (s.get("CertDomains") or []):
+        return print("Tailscale may not make certificates yet. On its DNS page, under HTTPS Certificates, choose Enable HTTPS.\nThe name of this Mac there becomes public for good, so give it a neutral one first. Now it is: " + host.split(".")[0])
+    r = run("serve", "--bg", "--https=443" if safe else "--http=80", f"http://127.0.0.1:{port}{phone_path(secret())}")
     if r is None or r.returncode:
         return print("Tailscale said: " + (r.stderr or r.stdout if r else "nothing").strip())
-    store.set("phone", dict(host=host, user=user)); store.set("phone_path", phone_path(secret()))
+    store.set("phone", dict(host=host, user=user, **(dict(https=True) if safe else {}))); store.set("phone_path", phone_path(secret()))
+    run("serve", "--http=80" if safe else "--https=443", "off")          # one way in, not two
     if quiet: return
+    if safe: return print(f"On your iPhone or iPad, signed in to Tailscale as the same person, open in Safari:\n\n    https://{host}\n\nThen Share, Add to Home Screen, and open it once from there. From then on it also opens without this Mac.")
     print(f"On your iPhone or iPad, signed in to Tailscale as the same person, open:\n\n    http://{host.split('.')[0]}\n    http://{host}   (if the short one does not open)\n\nThen Share, Add to Home Screen, for full screen.")
 
 

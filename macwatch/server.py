@@ -11,13 +11,14 @@ from .geo import DATA, ROOT
 
 WEB = os.path.join(ROOT, "web")
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/globe.js": ("globe.js", "text/javascript"), "/tree.js": ("tree.js", "text/javascript"),
-         "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
+         "/app.js": ("app.js", "text/javascript"), "/start.js": ("start.js", "text/javascript"), "/last.js": ("last.js", "text/javascript"), "/sw.js": ("sw.js", "text/javascript"),
+         "/style.css": ("style.css", "text/css"),
          "/land.bin": ("land.bin", "application/octet-stream"),
          "/land.txt": ("land.txt", "text/plain"), "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
          "/favicon.ico": ("icon-192.png", "image/png"),          # Safari asks for this one when it has forgotten the page's own
          **{f"/icon-{n}.png": (f"icon-{n}.png", "image/png") for n in (180, 192, 512)},
          **{f"/splash-{d}-{o}.jpg": (f"splash-{d}-{o}.jpg", "image/jpeg") for d in ("iphone", "ipad", "ipad3") for o in "pl"}}      # nothing else in the folder can be fetched
-CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+CSP = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
 class Hub:
@@ -59,6 +60,8 @@ def todo(f):
         return [f"Do not run anything from {app} until it is gone.", f"Remove {f['value']}, or press Update in the Updates tab if a clean version is offered.", "It may have read your passwords and keys. Change the important ones from another device."]
     if f["kind"] == "patch":
         return ["Open the Updates tab and press Update next to it.", "Need the old version for something? Then mark it as expected."]
+    if f["kind"] == "expiry" and f["value"] == "certificate":
+        return ["Open Tailscale on this Mac and check that it is on. It renews the address by itself when it can reach the internet.", "Still there tomorrow? Run ./mac-watch phone https in the Mac Watcher folder. It asks for a new one."]
     if f["kind"] == "expiry":
         return ["Once and for good: open login.tailscale.com, Machines, press the three dots next to this device and choose Disable key expiry.", "Or sign in to Tailscale again on that device before the day comes. That helps for six months.", "Do you not use the page there? Then mark it as expected."]
     if f["kind"] == "backup":
@@ -323,7 +326,7 @@ def state(e):
                 log=log(s),
                 using=s.q("SELECT kind, app, detail FROM uses WHERE end IS NULL AND kind<>'location' ORDER BY kind='remote' DESC, start DESC LIMIT 4"),
                 amber=alerted(e), flags=len(e.agents.fresh()) if getattr(e, "agents", None) else 0, alerts=getattr(e, "alerts", None), health=health(e, now), devices=e.devices.view(),
-                saved=bool(getattr(e, "lastview", None) and e.lastview.on()), live=now - e.last.get("sample", 0) < 15, snitch=now - e.snitch_at < 60)
+                live=now - e.last.get("sample", 0) < 15, snitch=now - e.snitch_at < 60)
 
 
 def api(e, path, qs):
@@ -361,6 +364,7 @@ def api(e, path, qs):
         after = (qs.get("after") or [""])[0]
         return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None, now=int(time.time()), dns=e.lookups.view(d, bool(qs.get("report"))) if getattr(e, "lookups", None) else None)
     if path == "/api/blocked": return stopped.board(e, wall())
+    if path == "/api/last": return e.lastview.newest() if getattr(e, "lastview", None) else None
     if path == "/api/lastview": return e.lastview.view() if getattr(e, "lastview", None) else None
     if path == "/api/reach": return e.reach.view() if getattr(e, "reach", None) else dict(ready=False, on=False, waiting=False, why="", last=None)
     if path == "/api/tree":
@@ -521,7 +525,7 @@ def serve(e, hub, port, key=None, who=caller):
             if phone and host and host in (phone["host"], phone["host"].split(".")[0]):      # Tailscale names the person; only the owner may look
                 self.phone = ok = self.headers.get("Tailscale-User-Login") == phone["user"] and hmac.compare_digest(self.path[:len(inside) + 1].encode(), (inside + "/").encode())
                 if ok: self.path = self.path[len(inside):]
-                self.origin = "http://" + host              # plain inside Tailscale's own encrypted tunnel
+                self.origin = ("https://" if self.headers.get("X-Forwarded-Proto") == "https" else "http://") + host              # Tailscale's own tunnel encrypts both
             else:
                 ok = host in allowed and "Tailscale-User-Login" not in self.headers
                 self.origin = "http://" + (host or "")

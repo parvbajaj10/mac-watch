@@ -1,5 +1,5 @@
 import struct, socket, time, types
-import csv, datetime, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import csv, datetime, re, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, agents as AG, ports as PO, lastview as LW, stopped as SD, flags as FL, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
 from macwatch.apps import Known, about, app_name, real_path, signer, team
@@ -3719,6 +3719,28 @@ class LastViews(unittest.TestCase):
         with open(path, encoding="ascii") as f: u = f.read()
         self.assertTrue(u.startswith("data:text/html;base64,")); page = base64.b64decode(u.split(",", 1)[1]).decode(); self.assertIn("default-src 'none'", page); self.assertNotIn("/app.webmanifest", page); self.assertNotIn('src="/', page)
         return page, json.loads(gzip.decompress(base64.b64decode(page.split('id="packed">')[1].split("<")[0])))
+    def test_the_apps_own_copy_gets_the_same_clean_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, c, L = self.make(d); real = LW.private; LW.private = lambda *a: ["secretkey1"]
+            try: e.s.event("look", "Saw secretkey1 there", int(c[0])); x = L.newest(); self.assertNotIn("secretkey1", json.dumps(x)); self.assertIn("hidden", json.dumps(x)); self.assertIs(L.newest(), x); self.mono[0] += LW.EVERY; self.assertIsNot(L.newest(), x)      # one answer for ten minutes, however many devices ask
+            finally: LW.private = real
+    def test_the_secure_address(self):
+        import contextlib, io as IO; from macwatch import __main__ as MM
+        said, ran, names = IO.StringIO(), [], []
+        def run(*a): ran.append(a); return types.SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(dict(BackendState="Running", CertDomains=names, Self=dict(DNSName="mac.tail1.ts.net.", UserID=1), User={"1": dict(LoginName="me@x")})))
+        real, MM.tailscale, key, MM.secret = MM.tailscale, run, MM.secret, lambda: "k"; s = Store(":memory:")
+        try:
+            with contextlib.redirect_stdout(said):
+                MM.phone("https", 1, s); self.assertIsNone(s.get("phone")); self.assertNotIn("serve", [a[0] for a in ran]); self.assertIn("becomes public for good", said.getvalue())          # nothing is published before Tailscale may
+                names.append("mac.tail1.ts.net"); MM.phone("https", 1, s); self.assertEqual(s.get("phone"), dict(host="mac.tail1.ts.net", user="me@x", https=True)); self.assertIn(("serve", "--http=80", "off"), ran); self.assertIn("https://mac.tail1.ts.net", said.getvalue())
+                MM.phone("on", 1, s); self.assertEqual(s.get("phone"), dict(host="mac.tail1.ts.net", user="me@x")); self.assertIn(("serve", "--https=443", "off"), ran); self.assertFalse([a for a in ran if "funnel" in a])
+        finally: MM.tailscale, MM.secret = real, key
+        way = dict(host="x", https=True); self.assertEqual((D.Devices.certificate(way, lambda: "Mar 20 12:00:00 2027 GMT"), D.Devices.certificate(dict(host="x"), lambda: 1 / 0), D.Devices.certificate(way, lambda: "nonsense")), (1805544000, None, None))
+    def test_the_apps_files(self):
+        """Every file the app keeps must be one the server hands out, and it must never keep live data."""
+        with open(os.path.join(V.WEB, "sw.js")) as f: t = f.read()
+        files = json.loads(re.search(r"FILES = (\[.*?\]);", t)[1]); self.assertTrue(all(f in V.FILES for f in files)); self.assertFalse([f for f in files if "/api" in f]); self.assertIn("worker-src 'self'", V.CSP); self.assertIn("if (r.ok)", t)
+        used = set(); [used.update(re.findall(r'(?:from|import\()\s*"(/[\w.]+)"', open(os.path.join(V.WEB, f[1:] if f != "/" else "index.html")).read())) for f in files if f.endswith(".js")]; self.assertEqual(used - set(files), set())
     def test_the_saved_page_may_ask_only_this_mac(self):
         with tempfile.TemporaryDirectory() as d:
             e, c, L = self.make(d); L.switch(True); page, D = self.opened(d, L.path); self.assertEqual(D["door"], ""); self.assertNotIn("connect-src", page.split('id="packed"')[0])
