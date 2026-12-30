@@ -10,7 +10,7 @@ def mac(run=subprocess.run):
     """{on, all, apps}: the Mac's own firewall, and the apps it lets nobody connect to. None when macOS does not say."""
     try: said = [run([TOOL, "--" + w], capture_output=True, text=True, errors="replace", timeout=15) for w in ("getglobalstate", "getblockall", "listapps")]
     except (OSError, subprocess.SubprocessError): return None
-    if any(r.returncode for r in said[:1]) or "State =" not in said[0].stdout: return None
+    if any(r.returncode for r in said) or any(w not in r.stdout for w, r in zip(("State =", "block all", "number of apps"), said)): return None          # half an answer is none
     apps, path = [], ""
     for line in said[2].stdout.splitlines():
         m = re.match(r"\s*\d+\s*:\s*(/.*?)\s*$", line)
@@ -21,7 +21,7 @@ def mac(run=subprocess.run):
 
 def follow(e, look=mac):
     """Notes every change of what the Mac's own firewall blocks."""
-    now = look(); had = e.s.get("mac_blocks")
+    now = look(); had = e.s.get("mac_blocks"); e.unwalled = now is None
     if now is None: return
     if now != had: e.s.set("mac_blocks", now)
     if not had: return
@@ -33,7 +33,8 @@ def follow(e, look=mac):
 
 def board(e, wall):
     got = e.s.get("mac_blocks"); rows = view(e)
-    return dict(rows=rows[:200], n=sum(r["n"] for r in rows), sites=len({r["site"] for r in rows}), pairs=len(rows), wall=wall, mac=dict(got, apps=[dict(name=e.known.name(p), path=p) for p in got["apps"]]) if got else None)
+    if getattr(e, "unwalled", False): got = None          # an old answer is not today's
+    return dict(rows=rows[:200], n=sum(r["n"] for r in rows), sites=len({r["site"] for r in rows}), pairs=len(rows), wall=wall, mac=dict(got, apps=[dict(name=e.known.name(p), path=p) for p in got["apps"]]) if got else dict(unread=True) if getattr(e, "unwalled", False) else None)
 
 
 def show(app): return "Little Snitch" if app.startswith("at.obdev.littlesnitch") else app

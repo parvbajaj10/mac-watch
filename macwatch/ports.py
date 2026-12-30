@@ -14,7 +14,7 @@ SERVERS = {"node", "deno", "bun", "python", "python3", "Python", "ruby", "php", 
 
 
 def table(run=subprocess.run):
-    """(open, connected) from macOS's own list. open: [(host, port, process)], connected: [(local host, local port, far host, far port, process)]."""
+    """(open, connected) from macOS's own list, or an error when it could not be read: that must never look like "nothing open". open: [(host, port, process)], connected: [(local host, local port, far host, far port, process)]."""
     r = run(["/usr/sbin/netstat", "-anvW", "-p", "tcp"], capture_output=True, text=True, errors="replace", timeout=10); here, there = [], []
     for line in r.stdout.splitlines():
         p = line.split()
@@ -23,6 +23,7 @@ def table(run=subprocess.run):
         if not port.isdigit() or not pid.isdigit(): continue
         if p[5] == "LISTEN": here.append((host.split("%")[0] or "*", int(port), int(pid)))
         elif p[5] == "ESTABLISHED" and fport.isdigit(): there.append((host.split("%")[0], int(port), far.split("%")[0], int(fport), int(pid)))
+    if r.returncode or not here: raise subprocess.SubprocessError("no list of open ports")          # this page itself listens, so an empty list was not read either
     return here, there
 
 
@@ -97,7 +98,9 @@ class Ports:
     def stop(self, pid, port, since, kill=os.kill):
         """Asks one server to end. The number of a process can be used again, so it must be the same one that was shown, still holding that port."""
         if not all(type(x) is int for x in (pid, port, since)): return None
-        r = next((x for x in self.view()["ports"] if x["pid"] == pid and x["port"] == port), None)
+        try: rows = self.view()["ports"]
+        except (OSError, subprocess.SubprocessError): return dict(error="Could not check the port.")
+        r = next((x for x in rows if x["pid"] == pid and x["port"] == port), None)
         if not r or r["since"] != since: return dict(error="It is no longer running.")
         if not r["can"] or self.user(pid) != os.getuid(): return dict(error="Only a server of your own can be stopped from here.")
         try: kill(pid, signal.SIGTERM)

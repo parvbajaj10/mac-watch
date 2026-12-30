@@ -23,7 +23,8 @@ if [ "${1:-}" = remove ]; then
 fi
 [ -d "$DIR" ] || { echo "Run ./admin/install.sh first."; exit 1; }
 if [ ! -d "$APP" ]; then
-  DMG=$(ls -t "$(eval echo "~$SUDO_USER")"/Library/Caches/Homebrew/downloads/*--santa-*.dmg 2>/dev/null | head -1)
+  THEIRS=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | sed -n 's/^NFSHomeDirectory: //p')
+  DMG=$(ls -t "${THEIRS:?}"/Library/Caches/Homebrew/downloads/*--santa-*.dmg 2>/dev/null | head -1)
   [ -n "$DMG" ] || { echo "Run this first, without sudo: brew fetch --cask santa"; exit 1; }
   T=$(mktemp -d /var/root/santa.XXXXXX); trap 'hdiutil detach "$T/m" >/dev/null 2>&1; rm -rf "$T"' EXIT
   cp "$DMG" "$T/s.dmg"; mkdir "$T/m"; hdiutil attach "$T/s.dmg" -nobrowse -readonly -mountpoint "$T/m" >/dev/null      # our own copy, so nobody can swap it after the check

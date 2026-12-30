@@ -1,4 +1,4 @@
-import struct, socket, time, types
+import struct, socket, subprocess, time, types
 import csv, datetime, re, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, agents as AG, ports as PO, lastview as LW, stopped as SD, flags as FL, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
@@ -3993,6 +3993,11 @@ class MacFirewall(unittest.TestCase):
     def test_read(self):
         self.assertEqual(SD.mac(self.run_()), dict(on=True, all=False, apps=["/Applications/My App.app"])); self.assertEqual(SD.mac(self.run_(getglobalstate="Firewall is disabled. (State = 0)", getblockall="Firewall has block all state set to enabled."))["on"], False); self.assertTrue(SD.mac(self.run_(getblockall="Firewall has block all state set to enabled."))["all"])
         self.assertIsNone(SD.mac(self.run_(getglobalstate="?"))); self.assertIsNone(SD.mac(lambda *a, **k: (_ for _ in ()).throw(OSError())))
+    def test_half_an_answer_is_none(self):
+        for bad in ("--getglobalstate", "--getblockall", "--listapps"):
+            for rc, out in ((1, ""), (0, "")): self.assertIsNone(SD.mac(lambda c, **_: types.SimpleNamespace(returncode=rc if c[1] == bad else 0, stdout=out if c[1] == bad else self.SAID[c[1]])), (bad, rc))
+        e, _ = engine(int(time.time())); one = dict(on=True, all=False, apps=["/Applications/A.app"]); self.assertIsNone(SD.board(e, "")["mac"]); SD.follow(e, lambda: one); SD.follow(e, lambda: None); self.assertEqual(SD.board(e, "")["mac"], dict(unread=True)); self.assertEqual(V.log(e.s), [])
+        SD.follow(e, lambda: one); self.assertEqual(SD.board(e, "")["mac"]["apps"][0]["name"], "A"); self.assertEqual(V.log(e.s), [])          # nothing changed, so nothing is told
     def test_changes_are_logged(self):
         e, _ = engine(int(time.time())); one = dict(on=True, all=False, apps=["/Applications/A.app"]); SD.follow(e, lambda: one); SD.follow(e, lambda: None); SD.follow(e, lambda: one); self.assertEqual(V.log(e.s), []); SD.follow(e, lambda: dict(on=True, all=True, apps=["/Applications/B.app"]))
         self.assertEqual(sorted((x["kind"], x["text"]) for x in V.log(e.s)), [("blocked", "The Mac's firewall now blocks all incoming connections"), ("blocked", "The Mac's firewall now blocks other devices from B"), ("look", "The Mac's firewall lets other devices reach A again")]); self.assertEqual(SD.board(e, "")["mac"]["apps"], [dict(name="B", path="/Applications/B.app")])
@@ -4042,7 +4047,7 @@ udp4       0      0  *.5353                 *.*                                 
 """
     PATHS = {70: "/opt/homebrew/bin/node", 71: "/opt/homebrew/bin/postgres", 72: "/x/thing", 73: "/Applications/Warp.app/Contents/MacOS/stable"}
     def make(self, net=None, where=None):
-        e, c = engine(1_800_000_000); e.procs.parents = {70: 73, 73: 1}; e.procs.paths = dict(self.PATHS); run = lambda *a, **k: types.SimpleNamespace(stdout=net or self.NET); self.born = {70: (73, 5000), 71: (1, 10), 72: (1, 10), 73: (1, 10)}
+        e, c = engine(1_800_000_000); e.procs.parents = {70: 73, 73: 1}; e.procs.paths = dict(self.PATHS); run = lambda *a, **k: types.SimpleNamespace(stdout=net or self.NET, returncode=0); self.born = {70: (73, 5000), 71: (1, 10), 72: (1, 10), 73: (1, 10)}
         return e, PO.Ports(e, look=lambda: PO.table(run), path=lambda p: self.PATHS.get(p, ""), where=lambda p: (where or {70: os.path.expanduser("~/Mine/shop")}).get(p, "/"), info=lambda p: self.born.get(p), user=lambda p: os.getuid())
     def test_list(self):
         e, P = self.make(); v = {r["port"]: r for r in P.view()["ports"]}; self.assertEqual(sorted(v), [22, 81, 5432, 8080]); self.assertEqual({p: r["reach"] for p, r in v.items()}, {22: "network", 81: "own", 5432: "mac", 8080: "network"}); self.assertEqual([r["port"] for r in P.view()["ports"]], [22, 8080, 81, 5432])
@@ -4050,6 +4055,11 @@ udp4       0      0  *.5353                 *.*                                 
         self.assertEqual(self.make("")[1].view()["ports"] and None, None); self.assertEqual(PO.Ports(e, look=lambda: ([], [])).view()["ports"], [])
     def test_reach(self):
         for h, want in ((["*"], "network"), (["0.0.0.0"], "network"), (["::"], "network"), (["127.0.0.1", "::1"], "mac"), (["::ffff:127.0.0.1"], "mac"), (["100.100.1.1"], "own"), (["fd7a:115c:a1e0::1"], "own"), (["192.168.1.5"], "network"), (["127.0.0.1", "192.168.1.5"], "network"), (["100.100.1.1", "127.0.0.1"], "own"), (["fe80::1"], "network")): self.assertEqual(PO.reach(h), want, h)
+    def test_unread_is_not_empty(self):
+        """A list macOS did not give must never look like "nothing open"."""
+        E = subprocess.SubprocessError; said = lambda rc, out: lambda *a, **k: types.SimpleNamespace(stdout=out, returncode=rc)
+        for rc, out in ((1, ""), (1, self.NET), (0, ""), (0, "netstat: something new")): self.assertRaises(E, PO.table, said(rc, out))
+        e, P = self.make(); P.look = lambda: PO.table(said(1, "")); e.ports = P; self.assertEqual(V.api(e, "/api/ports", {}), dict(ports=None)); self.assertIn("error", P.stop(70, 8080, 5000, kill=lambda *a: self.fail("nothing may be ended")))
     def test_stop_only_the_one_that_was_shown(self):
         e, P = self.make(); dead = []; K = lambda p, s: dead.append((p, s)); ok = dict(ok=True)
         for bad in ((None, 8080, 5000), ("70", 8080, 5000), (70, "8080", 5000), (True, 8080, 5000), ([70], 8080, 5000)): self.assertIsNone(P.stop(*bad, kill=K))
