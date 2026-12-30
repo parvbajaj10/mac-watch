@@ -236,7 +236,7 @@ def recap(s, now=None):
     if oldest <= a - 7 * 86400 and was["o"] > 1e6:
         r = t["o"] / was["o"]; more = f". That is {r:.1f} times the week before" if r >= 1.5 else ". That is much less than the week before" if r <= .5 else ". About the same as the week before"
     out.append(("Sent and received", f"{size(t['o'])} sent, {size(t['i'])} received{more}"))
-    top = s.q("SELECT app, SUM(bout) o FROM flows WHERE minute>=? GROUP BY app ORDER BY o DESC LIMIT 3", a)
+    top = s.q("SELECT app, SUM(bout) o FROM flows WHERE minute>=? GROUP BY +app ORDER BY o DESC LIMIT 3", a)
     out.append(("Sent the most", ", ".join(f"{r['app']} ({size(r['o'])})" for r in top)))
     if oldest <= a - 86400:           # else everything would be new
         apps = [r["app"] for r in s.q("SELECT f.app, a.path, SUM(bout+bin) n FROM flows f LEFT JOIN apps a USING(app) GROUP BY f.app HAVING MIN(minute)>=? ORDER BY n DESC", a) if not (r["path"] or "").startswith(("/System/", "/usr/", "/Library/Apple/"))]          # macOS's own parts are not news
@@ -254,7 +254,7 @@ def day_end(a): return int((datetime.fromtimestamp(a).replace(hour=0, minute=0, 
 def one_day(e, a):
     s, z = e.s, day_end(a)
     used = s.q("SELECT kind, app, detail, COUNT(*) n, MIN(start) first FROM uses WHERE start<? AND (end>=? OR end IS NULL AND start>=?) GROUP BY 1, 2, 3 ORDER BY kind='remote' DESC, n DESC LIMIT 20", z, a, a)
-    return dict(apps=s.q("SELECT app, SUM(bout) o, SUM(bin) i FROM flows WHERE minute>=? AND minute<? GROUP BY app ORDER BY o+i DESC LIMIT 12", a, z),
+    return dict(apps=s.q("SELECT app, SUM(bout) o, SUM(bin) i FROM flows WHERE minute>=? AND minute<? GROUP BY +app ORDER BY o+i DESC LIMIT 12", a, z),
                 where=s.q("SELECT CASE WHEN r.near THEN '~near' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND f.minute<? AND (r.near OR r.cc<>'') GROUP BY 1 ORDER BY o+i DESC LIMIT 12", a, z),
                 found=s.q("SELECT ts, level, why FROM findings WHERE ts>=? AND ts<? ORDER BY level='danger' DESC, ts LIMIT 30", a, z), used=used, log=log(s, 40, a, z))
 
@@ -295,18 +295,26 @@ def alerted(e):
 
 def halted(s, since):
     """The apps with a red light: something they tried was blocked, or they reached for a known malware site."""
-    out = {r["app"]: dict(app=r["app"], d=r["d"], bad=0) for r in s.q("SELECT app, SUM(denied) d FROM flows WHERE minute>=? AND denied>0 GROUP BY app ORDER BY MAX(minute) DESC, d DESC LIMIT 60", since)}
+    out = {r["app"]: dict(app=r["app"], d=r["d"], bad=0) for r in s.q("SELECT app, SUM(denied) d FROM flows WHERE minute>=? AND denied>0 GROUP BY +app ORDER BY MAX(minute) DESC, d DESC LIMIT 60", since)}
     for r in s.q("SELECT app, COUNT(*) n FROM marks WHERE last>=? GROUP BY app", since): out.setdefault(r["app"], dict(app=r["app"], d=0, bad=0))["bad"] = r["n"]
     return sorted(out.values(), key=lambda x: -x["bad"])[:60]
 
 
-def state(e):
-    s, day, now = e.s, midnight(), int(time.time())
+def today(e, day):
+    """The sums of today. They read the whole day, so everybody who asks within three seconds shares one answer: a page asks every four, and there may be several."""
+    s = e.s; at, was, got = getattr(e, "sums", (0, 0, None))
+    if got and was == day and 0 <= time.monotonic() - at < 3: return got
     tot = s.q("SELECT COALESCE(SUM(bout),0) o, COALESCE(SUM(bin),0) i, COALESCE(SUM(conns),0) c, COALESCE(SUM(denied),0) d, (SELECT COUNT(DISTINCT remote) FROM flows JOIN remotes r USING(remote) WHERE minute>=? AND COALESCE(r.ip, '')<>'') r FROM flows WHERE minute>=?", day, day)[0]      # iCloud hides some addresses
     where = s.q("""SELECT CASE WHEN r.near THEN '~near' ELSE r.cc END cc, SUM(f.bout) o, SUM(f.bin) i, SUM(f.denied) d, MAX(EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote)) bad
         FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND (r.near OR r.cc<>'') GROUP BY 1 ORDER BY o DESC LIMIT 8""", day)
-    recent = s.q("SELECT app, SUM(bout) o, SUM(bin) i, SUM(conns) c, SUM(denied) d FROM flows WHERE minute>=? GROUP BY app ORDER BY o+i DESC LIMIT 66", now - 900); recent, others = recent[:6], [dict(app=r["app"], o=r["o"], i=r["i"]) for r in recent[6:]]      # everybody gets a light, the busiest six also a line
     bins = s.q("SELECT (minute-?)/600 b, SUM(bout) o, SUM(bin) i, SUM(denied) d FROM flows WHERE minute>=? GROUP BY b", day, day)
+    e.sums = (time.monotonic(), day, (tot, where, bins)); return tot, where, bins
+
+
+def state(e):
+    # +app: without the plus SQLite walks through the whole history in the order of the apps instead of reading the last minutes
+    s, day, now = e.s, midnight(), int(time.time()); tot, where, bins = today(e, day)
+    recent = s.q("SELECT app, SUM(bout) o, SUM(bin) i, SUM(conns) c, SUM(denied) d FROM flows WHERE minute>=? GROUP BY +app ORDER BY o+i DESC LIMIT 66", now - 900); recent, others = recent[:6], [dict(app=r["app"], o=r["o"], i=r["i"]) for r in recent[6:]]      # everybody gets a light, the busiest six also a line
     marks = s.q("SELECT (ts-?)/600 b, MAX(level='danger') bad, COUNT(*) n FROM findings WHERE ts>=? GROUP BY b", day, day)
     return dict(edition=edition(), now=now, day=day, started=min(s.get("started") or now, s.q("SELECT MIN(minute) a FROM flows")[0]["a"] or now), learn_until=s.get("learn_until"), home=e.home, totals=tot, where=where,
                 active=s.q("SELECT r.cc, MAX(EXISTS(SELECT 1 FROM marks m WHERE m.app=f.app AND m.remote=f.remote) OR f.denied>0) bad FROM flows f JOIN remotes r USING(remote) WHERE f.minute>=? AND NOT r.near AND r.cc<>'' GROUP BY r.cc", now - 1800),
@@ -315,7 +323,7 @@ def state(e):
                 log=log(s),
                 using=s.q("SELECT kind, app, detail FROM uses WHERE end IS NULL AND kind<>'location' ORDER BY kind='remote' DESC, start DESC LIMIT 4"),
                 amber=alerted(e), flags=len(e.agents.fresh()) if getattr(e, "agents", None) else 0, alerts=getattr(e, "alerts", None), health=health(e, now), devices=e.devices.view(),
-                live=now - e.last.get("sample", 0) < 15, snitch=now - e.snitch_at < 60)
+                saved=bool(getattr(e, "lastview", None) and e.lastview.on()), live=now - e.last.get("sample", 0) < 15, snitch=now - e.snitch_at < 60)
 
 
 def api(e, path, qs):
@@ -494,7 +502,7 @@ def serve(e, hub, port, key=None, who=caller):
             self.send_response(code)
             if small: self.send_header("Content-Encoding", "gzip"); self.send_header("Vary", "Accept-Encoding")
             for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("Content-Security-Policy", CSP),
-                         ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cross-Origin-Resource-Policy", "same-origin")):
+                         ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cross-Origin-Resource-Policy", "cross-origin" if self.phone and self.path.split("?")[0] == "/favicon.ico" else "same-origin")):          # the saved page on your phone asks for this one picture to see whether the Mac answers
                 self.send_header(k, v)
             if getattr(self, "welcome", False): self.welcome = False; self.send_header("Set-Cookie", keep)
             self.end_headers(); self.wfile.write(body)

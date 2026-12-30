@@ -77,7 +77,7 @@ def view(e, app=None, days=0, pick=()):
         rows = [dict(slim(x, day, who, broken), tool=x["tool"]) for x in sites(e, app, since)]
         ways, base = chains(e), e.known.base(app); via = {t: b for t in {x["tool"] for x in rows} - {""} if (b := between(ways, base, t))}
         return dict(app=app, o=sum(x["o"] for x in rows), i=sum(x["i"] for x in rows), sites=rows[:60], n=len(rows), via=via)
-    apps = e.s.slow("""SELECT app, SUM(bout) o, SUM(bin) i, SUM(denied) d, MAX(minute) last FROM flows WHERE minute>=? GROUP BY app HAVING o+i+d>0
+    apps = e.s.slow("""SELECT app, SUM(bout) o, SUM(bin) i, SUM(denied) d, MAX(minute) last FROM flows WHERE minute>=? GROUP BY +app HAVING o+i+d>0
         ORDER BY d>0 DESC, EXISTS(SELECT 1 FROM findings g WHERE g.app=flows.app AND g.status='open') DESC, o+i DESC, app""", since); order = [a["app"] for a in apps]; by = {a["app"]: a for a in apps}; apps = [by[n] for n in (pick or order[:STEP]) if n in by]
     for a in apps:
         rows = sites(e, a["app"], since); a.update(sites=[slim(x, day, who, broken) for x in rows[:4]], n=len(rows))

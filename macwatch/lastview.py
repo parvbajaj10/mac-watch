@@ -10,7 +10,7 @@ EVERY, LATE, WEB = 600, 3 * 3600, os.path.join(ROOT, "web")
 UPLOADED = 'ObjC.import("Foundation"); function run(a) { const r = Ref(); $.NSURL.fileURLWithPath(a[0]).getResourceValueForKeyError(r, "NSURLUbiquitousItemIsUploadedKey", null); return String(ObjC.unwrap(r[0])); }'
 BOOT = """<script>(async () => {
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)), D = JSON.parse(await new Response(new Blob([bytes(document.getElementById("packed").textContent)]).stream().pipeThrough(new DecompressionStream("gzip"))).text());
-  const say = (x, status = 200) => new Response(JSON.stringify(x), { status }), rows = c => c.t.map((_, i) => Object.fromEntries(Object.keys(c).map(k => [k, c[k][i]]))); window.LAST = { at: D.at };
+  const say = (x, status = 200) => new Response(JSON.stringify(x), { status }), rows = c => c.t.map((_, i) => Object.fromEntries(Object.keys(c).map(k => [k, c[k][i]]))); window.LAST = { at: D.at, door: D.door, ask: window.fetch.bind(window) };
   const style = document.createElement("style"); style.textContent = D.files["style.css"]; document.head.append(style); document.documentElement.classList.add("still");
   window.fetch = async (u, o) => { u = String(u); if (u === "/land.bin") return new Response(bytes(D.land)); if (u === "/land.txt") return new Response(D.files["land.txt"]); if (o && o.method === "POST") return say({}, 503);
     if (u.startsWith("/api/replay")) { const at = +(u.split("at=")[1] || 0); return say(rows(D.replay).filter(r => r.t >= at)); }
@@ -19,6 +19,7 @@ BOOT = """<script>(async () => {
   const url = s => URL.createObjectURL(new Blob([s], { type: "text/javascript" })), globe = JSON.stringify(url(D.files["globe.js"])), tree = JSON.stringify(url(D.files["tree.js"].replaceAll('"/globe.js"', globe)));
   await import(url(D.files["app.js"].replaceAll('"/globe.js"', globe).replaceAll('"/tree.js"', tree)));
 })().catch(e => { document.getElementById("status").textContent = "This iPhone or iPad could not open it: " + e; });</script>"""
+# door: this Mac's address inside your own Tailscale network, the only place the saved page may ask anything.
 POLICY = "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'"
 
 
@@ -32,6 +33,9 @@ def private(root=ROOT, data=DATA):
     return sorted((w for w in out if len(w) >= 6), key=len, reverse=True)
 
 
+def policy(door): return POLICY.replace("img-src data: blob:;", f"img-src data: blob: {door}; connect-src {door};") if door else POLICY
+
+
 def pack(data, web=WEB, hide=()):
     """The page and its data as one address that Safari opens without any server."""
     def read(name):
@@ -43,7 +47,7 @@ def pack(data, web=WEB, hide=()):
     packed = base64.b64encode(gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 9)).decode()
     page = re.sub(r'<link rel="(manifest|apple-touch[^"]*|stylesheet)"[^>]*>\n?', "", read("index.html")); start = '<script type="module" src="/app.js"></script>'
     if page.count(start) != 1 or page.count('<meta charset="utf-8">') != 1: raise ValueError("the page is not laid out as expected")
-    page = page.replace(start, f'<script type="text/plain" id="packed">{packed}</script>{BOOT}').replace('<meta charset="utf-8">', f'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{POLICY}">')
+    rules = policy(data.get("door")); page = page.replace('class="pill">Live<', 'class="pill off">Checking<').replace(start, f'<script type="text/plain" id="packed">{packed}</script>{BOOT}').replace('<meta charset="utf-8">', f'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{rules}">')
     return "data:text/html;base64," + base64.b64encode(page.encode()).decode()
 
 
@@ -121,7 +125,8 @@ class LastView:
         rows = ask("/api/replay"); keep = ("t", "app", "lat", "lon", "near", "cc", "city", "out", "in", "denied", "bad"); r3 = lambda n: int(float(f"{n:.2g}")) if n else 0
         replay = {k: [(r3(r[k]) if k in ("out", "in") else round(r[k], 1) if k in ("lat", "lon") else r[k]) for r in rows] for k in keep}
         last = sorted({r["t"] for r in rows})[-12:]; live = list(self.recent) or [(3 * i, dict(type="flows", t=t, items=[dict(r, ip="", host="", conns=1, first=False) for r in rows if r["t"] == t][:40])) for i, t in enumerate(last)]      # just started: the last hour from the records, three seconds apart
-        return dict(at=state["now"], api=out, live=live, replay=replay)
+        host = (e.s.get("phone") or {}).get("host") or ""
+        return dict(at=state["now"], api=out, live=live, replay=replay, door=f"http://{host}" if re.fullmatch(r"[A-Za-z0-9.-]+", host) else "")
 
     # ---- the switch ----
     def switch(self, on):

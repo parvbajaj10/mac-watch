@@ -3719,6 +3719,11 @@ class LastViews(unittest.TestCase):
         with open(path, encoding="ascii") as f: u = f.read()
         self.assertTrue(u.startswith("data:text/html;base64,")); page = base64.b64decode(u.split(",", 1)[1]).decode(); self.assertIn("default-src 'none'", page); self.assertNotIn("/app.webmanifest", page); self.assertNotIn('src="/', page)
         return page, json.loads(gzip.decompress(base64.b64decode(page.split('id="packed">')[1].split("<")[0])))
+    def test_the_saved_page_may_ask_only_this_mac(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, c, L = self.make(d); L.switch(True); page, D = self.opened(d, L.path); self.assertEqual(D["door"], ""); self.assertNotIn("connect-src", page.split('id="packed"')[0])
+            e.s.set("phone", dict(host="mac.tail1.ts.net", user="me@x")); L.save(); page, D = self.opened(d, L.path); self.assertEqual(D["door"], "http://mac.tail1.ts.net"); self.assertIn("img-src data: blob: http://mac.tail1.ts.net; connect-src http://mac.tail1.ts.net;", page); self.assertIn('class="pill off">Checking<', page)
+            e.s.set("phone", dict(host='x"; script-src *', user="me@x")); L.save(); self.assertEqual(self.opened(d, L.path)[1]["door"], "")
     def test_off_until_switched_on_and_gone_after(self):
         with tempfile.TemporaryDirectory() as d:
             e, c, L = self.make(d); L.tick(); self.assertEqual(os.listdir(d), []); self.assertFalse(L.view()["on"]); self.assertEqual(L.late(), "")
@@ -4094,6 +4099,9 @@ class Door(unittest.TestCase):
         h = "mac.tail1.ts.net"; me = dict(Host=h, Tailscale_User_Login="me@x"); b = dict(lat=1, lon=2, label="x")
         self.assertEqual(self.ask(self.inside + "/api/state", **me), 403); self.e.s.set("phone", dict(host=h, user="me@x"))
         try:
+            import http.client
+            def policy(path, **k): c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=5); c.request("GET", path, headers={n.replace("_", "-"): v for n, v in k.items()}); r = c.getresponse(); r.read(); c.close(); return r.status, r.getheader("Cross-Origin-Resource-Policy")
+            self.assertEqual([policy(self.inside + "/favicon.ico", **me), policy(self.inside + "/app.js", **me)[1], policy("/favicon.ico", Host="127.0.0.1:18787")[1]], [(200, "cross-origin"), "same-origin", "same-origin"])      # only this picture, only through your own Tailscale
             self.assertEqual(self.ask(self.inside + "/api/state", **me), 200); self.assertEqual(self.ask(self.inside + "/api/state", Host=h, Tailscale_User_Login="other@x"), 403); self.assertEqual(self.ask(self.inside + "/api/state", Host=h), 403)
             self.assertEqual(self.ask("/api/state", Host="127.0.0.1:18787", Tailscale_User_Login="me@x"), 403)
             self.assertEqual(self.ask(self.inside + "/api/home", b, X_Mac_Watch="1", Origin="http://" + h, **me), 200); self.assertEqual(self.ask(self.inside + "/api/home", b, X_Mac_Watch="1", Origin="http://127.0.0.1:18787", **me), 403)

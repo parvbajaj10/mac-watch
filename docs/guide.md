@@ -2,7 +2,7 @@
 
 How each part works, and how to set up the optional ones. For a first look, start with the [README](../README.md).
 
-[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Last view while the Mac sleeps](#last-view-while-the-mac-sleeps) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How amounts are counted](#how-amounts-are-counted) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
+[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Last view while the Mac sleeps](#last-view-while-the-mac-sleeps) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How amounts are counted](#how-amounts-are-counted) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Battery](#battery) · [Upkeep](#upkeep)
 
 ## Keys and commands
 
@@ -176,16 +176,28 @@ Each of your Tailscale devices is a light on the outer ring. Grey and still mean
 
 ## Last view while the Mac sleeps
 
-When the lid is closed, the live page cannot open. Switch this on under Settings, and Mac Watcher saves this same page with its last data to your own iCloud Drive, every ten minutes while the Mac is awake and at once after it wakes up. It is one file of about half a megabyte, always the same: `Mac Watcher/Last view.txt` in the Shortcuts folder.
+When the lid is closed or Tailscale is off, the live page cannot open. Switch this on under Settings, and Mac Watcher saves this same page with its last data to your own iCloud Drive, every ten minutes while the Mac is awake and at once after it wakes up. It is one file of about half a megabyte, always the same: `Mac Watcher/Last view.txt` in the Shortcuts folder.
 
 On your iPhone or iPad, once:
 
 1. In Shortcuts, make a new shortcut and add Get File from Folder. Choose the Shortcuts folder and type the path `Mac Watcher/Last view.txt`.
 2. Below it add Get Text from Input, then Open URLs.
-3. Name it, and add it to the Home Screen. Allow it to open web content when iOS asks.
+3. Name it exactly `Mac Watcher`, and add it to the Home Screen. Allow it to open web content when iOS asks.
 
-- Safari shows the globe with the last minutes of traffic, the replay of the day, Review, Apps, History, Access and Updates. The corner says when it was saved. Nothing can be changed there. The shortcut does not work on a Mac.
-- Left out: flagged commands, settings, and every value in `.env`. Home is rounded to about 10 km. The page itself is not allowed to connect to anything.
+Use this icon as your way in. If the Mac answers, it goes on to the live page within a second. If not, you see the last view, and the corner says why:
+
+| Corner | Colour | Meaning |
+|---|---|---|
+| Live | green | the live page |
+| Mac not reachable | grey | asleep, switched off, or Tailscale is off |
+| Tailscale off | amber | turn it on, and the page goes live by itself |
+| No internet | amber | this device is offline |
+| Mac Watcher stopped | red | the Mac is on, but Mac Watcher is not running |
+
+Green is only for what is live right now. A live page that loses the Mac says the same and offers the last view. An icon made with Add to Home Screen in Safari cannot do this: iOS loads that page from the Mac each time.
+
+- Safari shows the globe with the last minutes of traffic, the replay of the day, Review, Apps, History, Access and Updates. It says when it was saved. Nothing can be changed there. The shortcut does not work on a Mac.
+- Left out: flagged commands, settings, and every value in `.env`. Home is rounded to about 10 km. The page may ask one address, this Mac's name inside your own Tailscale network, and only whether it answers. Everything else is refused.
 - Apple holds the keys to iCloud Drive files, unless you turned on Advanced Data Protection.
 - If iCloud has not taken a new one for three hours while the Mac was awake and online, the page tells you. Switching it off deletes the file.
 
@@ -265,6 +277,10 @@ Everything in it is optional. Create a file `.env` in this folder, one line each
 | `NEXTDNS_PROFILE=` and `NEXTDNS_API_KEY=` | [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) |
 | `TELEGRAM_BOT_TOKEN=` | [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) |
 | `THREATFOX_KEY=` | [More malware sites](#malware-lists) |
+
+## Battery
+
+In the background Mac Watcher uses about 2 to 4 percent of one processor core on an M1 Pro, with its helpers about 5. An open page costs more, because the globe is drawn all the time: about 40 percent of a core while you use it, 30 after 20 seconds without a touch, 20 for the tree and 4 for the board. A page in the background costs next to nothing. On an iPhone or iPad nothing of Mac Watcher runs while its page is closed.
 
 ## Upkeep
 

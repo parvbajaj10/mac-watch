@@ -59,8 +59,10 @@ export class Tree {
   path(n) { this.box.classList.toggle("on", !!n); this.box.querySelectorAll(".hi").forEach(e => e.classList.remove("hi")); const lit = k => { k.q.el.classList.add("hi"); k.q.link && k.q.link.classList.add("hi"); (k.q.beads || []).forEach(b => b.classList.add("hi")); }; if (!n) return; for (let k = n; k; k = k.up) lit(k); const down = k => (k.kids || []).forEach(c => { lit(c); down(c); }); down(n); }
 
   // A spark along the branches for traffic that happens right now: out to the site when sending, back when receiving.
+  // Each one makes the browser paint, so branches out of sight get none, and left alone the ordinary ones come in turn and move in fewer steps.
   spark(id, out = true, bad = false, amber = false) {
-    if (this.still || !this.N.has(id)) return; const way = []; for (let k = this.N.get(id).n; k && k.up; k = k.up) way.unshift(k); if (!out) way.reverse();
-    way.forEach((k, i) => { const b = k.q.beam; if (b.busy > performance.now()) return; b.busy = performance.now() + 500; b.classList.toggle("bad", bad); b.classList.toggle("amber", amber); b.animate([{ opacity: 0, strokeDashoffset: out ? 8 : -100 }, { opacity: 1, offset: .15 }, { opacity: 1, offset: .85 }, { opacity: 0, strokeDashoffset: out ? -100 : 8 }], { duration: 760, delay: i * 520, easing: "linear" }); });
+    if (this.still || !this.N.has(id)) return; const y = this.N.get(id).y, now = performance.now(), calm = this.on.calm && this.on.calm(); if (y < this.box.scrollTop - 20 || y > this.box.scrollTop + this.box.clientHeight + 20) return;
+    if (calm && !bad && !amber) { if (now < (this.turn || 0)) return; this.turn = now + 1600; } const way = []; for (let k = this.N.get(id).n; k && k.up; k = k.up) way.unshift(k); if (!out) way.reverse();
+    way.forEach((k, i) => { const b = k.q.beam; if (b.busy > performance.now()) return; b.busy = performance.now() + 500; b.classList.toggle("bad", bad); b.classList.toggle("amber", amber); b.animate([{ opacity: 0, strokeDashoffset: out ? 8 : -100 }, { opacity: 1, offset: .15 }, { opacity: 1, offset: .85 }, { opacity: 0, strokeDashoffset: out ? -100 : 8 }], { duration: 760, delay: i * 520, easing: calm ? "steps(18)" : "linear" }); });
   }
 }

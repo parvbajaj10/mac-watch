@@ -6,7 +6,7 @@ const names = new Intl.DisplayNames(["en"], { type: "region" }), country = c => 
 const when = t => { const d = new Date(t * 1000), n = new Date(), y = new Date(n - 864e5), same = x => d.toDateString() === x.toDateString(); return same(n) ? hm(t) : same(y) ? `yesterday ${hm(t)}` : `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(d.getFullYear() === n.getFullYear() ? {} : { year: "numeric" }) })}, ${hm(t)}`; };
 const tip = (b, t) => { b.title = t; return b; };
 const hm = (t, s) => new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", ...(s ? { second: "2-digit" } : {}) });
-const get = u => fetch(u).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+const get = (u, ms) => fetch(u, ms ? { signal: AbortSignal.timeout(ms) } : undefined).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
 const post = (u, b) => fetch(u, { method: "POST", headers: { "X-Mac-Watch": "1", "Content-Type": "application/json" }, body: JSON.stringify(b) }).then(r => { if (!r.ok) throw new Error(r.status); });
 const put = (n, ...k) => n.replaceChildren(...k);
 
@@ -17,10 +17,11 @@ let reading; const LOG = $("log"), fade = () => { const up = -LOG.scrollTop / (L
 const feed = rows => { if (Math.abs(LOG.scrollTop) > 2) return; put(LOG, ...rows); LOG.scrollTop = 0; fade(); };
 LOG.addEventListener("scroll", () => { fade(); clearTimeout(reading); if (Math.abs(LOG.scrollTop) > 2) reading = setTimeout(() => LOG.scrollTo({ top: 0, behavior: "smooth" }), 30000); }, { passive: true });
 // Opened from iCloud while the Mac sleeps: the same page with the last data it had
-const LAST = window.LAST || null, LIVE = LAST ? `Saved ${when(LAST.at)}` : "Live", present = () => LAST ? LAST.at : Date.now() / 1000;
+const LAST = window.LAST || null; let LIVE = LAST ? LAST.door ? "Checking" : `Saved ${when(LAST.at)}` : "Live"; const present = () => LAST ? LAST.at : Date.now() / 1000;
 let S = null, replay = null, shown = 0, mouse = null;
 const places = new Map(), globe = (() => { try { return new Globe($("globe")); } catch (e) { console.warn(e); return flat(); } })(); if (globe.flat) document.body.append(el("p", "noglobe", "This browser cannot draw the globe. Everything else works.")); globe.land("/land.bin"); window.globe = globe;
-if (LAST) $("mode").textContent = LIVE;
+// The state in the corner. Green is only for what is live right now, grey is normal but not live, amber is something you can fix, red is broken.
+const pill = (text, tone = "") => { $("mode").textContent = text; $("mode").className = "pill" + (tone ? " " + tone : ""); }, home = () => pill(LIVE, LAST ? LAST.tone || "off" : ""); home();
 const phone = matchMedia("(max-width:699px),(max-height:500px)"); globe.tight = phone.matches; phone.addEventListener("change", () => { globe.tight = phone.matches; if (S) refresh(); }); if (phone.matches && !globe.still) globe.zoom = .5;      // the globe rises into place
 
 // ---- traffic to light ----
@@ -58,7 +59,8 @@ function listen() { live && live.close(); live = new EventSource("/api/live"); l
 const heard = e => { const m = JSON.parse(e.data); if (m.type === "flows" && !replay && !focus && !document.hidden) { const f = only ? m.items.filter(x => x.app === only) : m.items; stage ? sparks(f) : show(f); } if (m.type === "finding") refresh(); };
 listen();
 // iOS drops the connection while the app is in the background, so pick it up again on return.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (live.readyState === 2 || !here) listen(); refresh(); } });
+// A page nobody sees lets go of the line after ten seconds, so neither side keeps working for it.
+let unseen; document.addEventListener("visibilitychange", () => { clearTimeout(unseen); if (document.hidden) unseen = setTimeout(() => live.close(), 10000); if (!document.hidden) { if (live.readyState === 2 || !here) listen(); refresh(); } });
 
 // ---- one device at a time ----
 let focus = null, R = null, only = null, A = null, T = null, stage = false;      // only: the app that is open. stage: the tree stands where the globe was
@@ -66,13 +68,13 @@ const count = n => n.toLocaleString("en-GB"), dayOf = t => new Date(t * 1000).to
 async function look(name) {      // null is this Mac
   leave(); if (replay) stop(); focus = name; R = null; only = A = null; $("live").classList.remove("app"); if (name && stage) setStage(false); $("log").scrollTop = 0; places.clear(); globe.arcs = []; globe.sats = []; $("live").classList.toggle("device", !!name);
   $("name").textContent = name ? `Your ${name}` : "Mac Watcher"; say("Replay the day"); $("open").textContent = name ? "Details" : "Open board";
-  $("appsh").textContent = name ? "Busiest apps, today" : "Busiest apps, 15 minutes"; $("mode").classList.toggle("off", !!name); $("mode").textContent = name ? "Connecting" : LIVE;
+  $("appsh").textContent = name ? "Busiest apps, today" : "Busiest apps, 15 minutes";  name ? pill("Connecting", "off") : home();
   await refresh(); if (name) await follow();
 }
 // The Mac reads the device only while this keeps asking.
 async function follow() {
   const name = focus; if (!name || document.hidden || follow.busy) return; follow.busy = true;
-  try { const r = await get(`/api/device?name=${encodeURIComponent(name)}` + (R ? `&after=${R.seq}` : "")); if (focus === name) { R = r; drawDevice(); show(r.new, 1.8); } } catch { if (focus === name && !R) { $("mode").textContent = "Offline"; } } finally { follow.busy = false; }
+  try { const r = await get(`/api/device?name=${encodeURIComponent(name)}` + (R ? `&after=${R.seq}` : "")); if (focus === name) { R = r; drawDevice(); show(r.new, 1.8); } } catch { if (focus === name && !R) { pill("Offline", "warn"); } } finally { follow.busy = false; }
   if (focus && focus !== name) follow();
 }
 setInterval(follow, 2000);
@@ -80,7 +82,7 @@ const WHY = { setup: ["Set it up once", "Plug it into this Mac to start"], trust
 const LOG_WHY = { key: "NextDNS refused the key", gone: "The NextDNS profile is gone", odd: "NextDNS answers strangely", busy: "NextDNS is busy, trying again soon", offline: "Cannot reach NextDNS right now" }, sure = a => a.replace(/, probably$/, ""), at = t => new Date(t * 1000).toDateString() === new Date().toDateString() ? hm(t) : `${dayOf(t)}, ${hm(t)}`;
 function drawDevice() {
   const m = R.live.mode, places_ = m === "cable" || m === "mac", why = WHY[R.live.why] || WHY.wait, D = R.dns, alone = D && !m, halt = D ? D.stopped || LOG_WHY[D.why] || "" : "", bad = Math.max(R.bad, D ? D.bad : 0);      // alone: only the site log, which needs no connection to the device
-  $("mode").textContent = LAST ? LIVE : m || alone && !halt ? "Live" : alone ? "Not live" : R.live.why === "wait" ? "Connecting" : "Not live"; $("mode").classList.toggle("off", !(m || alone && !halt));
+  if (LAST) home(); else if (m || alone && !halt) pill("Live"); else pill(!alone && R.live.why === "wait" ? "Connecting" : "Not live", "off");
   $("status").textContent = m === "cable" ? "Live by cable" : m === "mac" ? "Live through this Mac" : m ? "Live over Wi-Fi" : alone ? halt || "Site log on, day and night" : why[0]; $("status").className = m || alone && !halt ? "ok" : alone ? "warn" : "dim"; put($("using"), ...(S.open.bad ? [el("div", "remote", `${S.open.bad} urgent ${S.open.bad > 1 ? "findings" : "finding"} on your Mac`)] : []), ...(m === "mac" ? [el("div", "", `Your ${focus} uses this Mac for its internet. When you are done, set Exit Node to None in Tailscale on it.`)] : []), ...(S.health.length ? [el("div", "", "On your Mac, Mac Watcher cannot see everything right now.")] : [])); $("card").classList.toggle("bad", !!bad);
   if (alone) { $("big").textContent = count(D.sites); $("bigsub").textContent = `${D.sites === 1 ? "site" : "sites"} your ${focus} looked up today`; $("bigsub2").textContent = `${count(D.n)} lookups` + (D.last ? `, the last at ${at(D.last)}` : ""); }
   else { $("big").textContent = size(R.o); $("bigsub").textContent = `sent from your ${focus} today, while open here`; $("bigsub2").textContent = `${size(R.i)} received` + (R.sites ? `, ${count(R.sites)} sites` : D ? `, ${count(D.sites)} sites looked up` : ""); }
@@ -120,7 +122,7 @@ $("globe").addEventListener("pointerup", e => { if (!press || e.timeStamp - pres
 // ---- labels ----
 const pool = [], SHORT = 13; let boxes = [];
 const label = i => pool[i] || (pool[i] = $("labels").appendChild(el("div")));
-const counter = () => { if (S && !focus && !only) { const to = S.totals.o; shown = Math.abs(to - shown) < 500 ? to : shown + (to - shown) * .08; const t = size(shown); if ($("big").textContent !== t) $("big").textContent = t; } };
+const counter = () => { if (S && !focus && !only) { const to = S.totals.o; const n = performance.now(), k = 1 - Math.exp(-Math.min(1, (n - (counter.at || n)) / 1000) * 5); counter.at = n; shown = Math.abs(to - shown) < 500 ? to : shown + (to - shown) * k; const t = size(shown); if ($("big").textContent !== t) $("big").textContent = t; } };
 globe.onframe = T => {
   if (stage) return counter();      // the tree has its own labels
   boxes = []; let i = 0; const spots = [];
@@ -152,15 +154,16 @@ $("globe").addEventListener("pointermove", e => { mouse = [e.clientX, e.clientY]
 function say(t) { $("replay").textContent = t; $("replay").title = t; }
 async function start(at) {      // the button answers at once; the day follows as soon as it is here
   if (replay) stop(); if (stage) setStage(false);      // a replay is told on the globe
+  globe.busy = true;
   const now = present(), r = replay = { rows: null, i: 0, from: at || now - 86400, to: at ? Math.min(at + (hm(at) === "00:00" ? dayLong(at) : 86400), now) : now, t0: 0, secs: 12 }, b = $("replay"), m = $("mode");
   b.classList.add("on", "wait"); say("Stop replay"); m.textContent = at && S && at < S.day ? dayOf(at) : "Replay"; m.classList.add("off"); $("clock").textContent = hm(r.from); r.now = r.from; if (chart.D) chart(chart.D);
   for (const p of places.values()) p.at = Math.min(p.at, globe.now() - 39);      // the lights of now fade out, lines finish their way
-  let rows; try { rows = await get("/api/replay" + (at ? "?at=" + at : "")); } catch { if (replay !== r) return; stop(); if (!refresh.lost) { const bad = "Could not load it"; m.textContent = bad; m.classList.add("off"); setTimeout(() => { if (m.textContent === bad) { m.textContent = LIVE; m.classList.remove("off"); } }, 3000); } return; }
+  let rows; try { rows = await get("/api/replay" + (at ? "?at=" + at : "")); } catch { if (replay !== r) return; stop(); if (!refresh.lost) { const bad = "Could not load it"; pill(bad, "warn"); setTimeout(() => { if (m.textContent === bad) home(); }, 3000); } return; }
   if (replay !== r) return;      // stopped, or another moment was chosen, while it loaded
   if (only) rows = rows.filter(x => x.app === only); if (!rows.length) return stop();
   if (!at) r.from = rows[0].t; r.secs = Math.max(12, Math.min(60, (r.to - r.from) / 1440)); r.rows = rows; r.t0 = globe.now(); b.classList.remove("wait");
 }
-function stop() { replay = null; $("replay").classList.remove("on", "wait"); say("Replay the day"); if (chart.D) chart(chart.D); $("mode").textContent = LIVE; $("mode").classList.remove("off"); tick(); }
+function stop() { replay = null; globe.busy = false; globe.moved = performance.now(); $("replay").classList.remove("on", "wait"); say("Replay the day"); if (chart.D) chart(chart.D); home(); tick(); }
 function step(T) { const r = replay; if (!r.rows) return; const k = (T - r.t0) / r.secs, t = r.from + k * (r.to - r.from); $("clock").textContent = hm(Math.min(t, r.to)); if (Math.floor(t / 120) !== Math.floor((r.now || 0) / 120)) { r.now = Math.min(t, r.to); if (chart.D) chart(chart.D); } const batch = []; while (r.i < r.rows.length && r.rows[r.i].t <= t) batch.push(r.rows[r.i++]); if (batch.length) show(batch.slice(0, 60), .8); if (k > 1.04) stop(); }
 $("replay").onclick = () => replay ? stop() : start();
 
@@ -170,7 +173,7 @@ const maker = a => a.kind === "apple" ? "Part of macOS" : a.kind === "store" ? "
 async function openApp(name) {
   leave();
   if (replay) stop(); focus = R = null; only = name; A = T = null; Object.assign(page, { days: 0, find: "", fresh: false, at: null, from: "" }); $("log").scrollTop = 0; places.clear(); globe.arcs = []; globe.sats = []; $("tip").style.opacity = 0; $("live").classList.remove("device"); $("live").classList.add("app");
-  $("name").textContent = name; $("status").textContent = "Opening"; $("status").className = "dim"; say("Replay the day"); $("open").textContent = "Details"; $("mode").textContent = LIVE; $("mode").classList.remove("off"); refresh.fresh = true; await openApp.draw(); refresh();
+  $("name").textContent = name; $("status").textContent = "Opening"; $("status").className = "dim"; say("Replay the day"); $("open").textContent = "Details"; home(); refresh.fresh = true; await openApp.draw(); refresh();
 }
 openApp.draw = async () => {
   const name = only; let a, t; try { [a, t] = await Promise.all([get("/api/app?name=" + encodeURIComponent(name)), get("/api/tree?app=" + encodeURIComponent(name))]); } catch { if (only === name && !A) { $("status").textContent = "Nothing is recorded about it"; $("status").className = "warn"; } return; }
@@ -184,6 +187,7 @@ openApp.draw = async () => {
   globe.sats = [Object.assign(globe.sats[0] || { name }, { rate: 0, amber: !!alertOf(name) })]; chart({ ...a, marks: [] }); measure(); if (stage) grow(refresh.fresh); refresh.fresh = false;
 };
 const branches = new Tree($("tree"), {
+  calm: () => performance.now() - globe.moved > 20000 || !document.hasFocus() && !globe.tight,
   scroll: () => { if (branches.end < 500) reach_more(); },
   open: n => n.next != null ? reach_more() : n.kind === "app" ? openApp(n.app) : only ? (page.at = n.site ? { tool: n.tool, site: n.site } : null, board(true, "app")) : n.app ? openApp(n.app) : board(true, "apps"),
   tip: (n, x, y) => { const t = $("tip"), s = n && n.x; if (!s && !(n && n.note)) { t.style.opacity = 0; return; } if (!s) put(t, el("b", "", n.name), el("span", "", n.via ? `${n.note}. Each one started the next.` : `Run by ${only}.`)); else put(t, el("b", "", s.site), el("span", "", [s.new ? "New today." : `First seen ${ago(s.first)}.`, s.others ? `${s.others} other app${COUNT(s.others)} use${s.others > 1 ? "" : "s"} it.` : "Only this app uses it.", s.bad ? "On a malware list!" : "On no malware list.", s.breach ? `It had a data breach in ${s.breach}.` : "", `${s.ip}, port ${s.port}` + (s.names > 1 ? `, ${s.names} names` : "") + "."].join(" "))); t.style.opacity = 1; t.style.transform = `translate(${Math.min(x + 16, innerWidth - 316, room().x + room().w - 300)}px,${Math.min(y + 16, innerHeight - 90)}px)`; }
@@ -223,6 +227,18 @@ grow.paint = fresh => {
   if (where.w < 700) { root.size = root.size.replace(" both ways", ""); const short = n => { if (n.x) n.meta = n.meta.split(", ")[0]; (n.kids || []).forEach(short); }; short(root); }
   if (!root.kids.length) root.size = "Nothing sent today"; branches.draw(root, where, fresh); if (!name && treeAt != null) { $("tree").scrollTop = treeAt; treeAt = null; branches.follow(); } if (!name && branches.end < 500) reach_more();
 }
+// The saved page is also the way in: if this Mac answers it opens the live page, else it says why not.
+async function knock() {
+  if (!LAST || !LAST.door || document.hidden || knock.busy) return; knock.busy = true; const t = performance.now(), say = (x, more, tone = "off") => { LIVE = x; LAST.more = more; LAST.tone = tone; if (!replay) { home(); } if (S) refresh(); }, ask = "/favicon.ico?" + Date.now();
+  try {
+    if (!navigator.onLine) return say(...gone());
+    try { await LAST.ask(LAST.door + ask, { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(6000) }); }
+    catch { return say(...gone(performance.now() - t < 2500)); }          // without Tailscale the name is unknown at once, a sleeping Mac just never answers
+    if (!await new Promise(y => { const i = new Image(); i.onload = () => y(true); i.onerror = () => y(false); i.src = LAST.door + ask; })) return say("Mac Watcher stopped", "Your Mac is on. Start Mac Watcher there.", "bad");
+    say("Opening live", "", ""); location.replace(LAST.door + "/");
+  } finally { knock.busy = false; }
+}
+if (LAST) { knock(); setInterval(knock, 30000); addEventListener("online", knock); document.addEventListener("visibilitychange", knock); }
 function setStage(on) { leave(); stage = on; $("tree").hidden = !on; $("live").classList.toggle("treeon", on); globe.off = on; $("stage").classList.toggle("on", on); $("stage").textContent = $("stage").title = on ? "Show the globe" : "Show as a tree"; if (on) grow(true); else $("tip").style.opacity = 0; }
 $("stage").onclick = () => { if (replay) stop(); setStage(!stage); };
 const sparks = items => { for (const f of items) { const n = [...branches.N.values()].map(q => q.n).find(n => n.x && (only || n.app === f.app) && (f.host ? f.host === n.site || f.host.endsWith("." + n.site) : n.x.ip === f.ip)); if (n) { const own = tone(f.app), bad = f.bad || f.denied > 0 || own === RED; branches.spark(n.id, f.out >= f.in || f.denied > 0, bad, !bad && own === AMBER); } } };
@@ -234,17 +250,27 @@ function marks() {
   for (const k of [...places.keys()]) if (k[0] === "w") places.delete(k); if (focus || replay) return; const at = globe.now();
   S.amber.filter(a => !only || a.app === only).slice(0, 6).forEach((a, i) => a.sites.slice(0, 6).forEach((s, j) => { if (s.lat != null) places.set(`w${i}.${j}`, { lat: s.lat, lon: s.lon, v: vec(s.lat, s.lon), bytes: 1, apps: new Set([a.app]), host: s.host || s.ip, city: s.city, cc: s.cc, org: s.org, color: AMBER, why: a.why.length > 120 ? a.why.slice(0, 118) + "..." : a.why, at }); }));
 }
+// Nothing here is live any more: say why, in the same words as the saved page, and offer that one.
+function gone(quick) { return !navigator.onLine ? ["No internet", "Connect this device to go live.", "warn"] : quick ? ["Tailscale off", "Turn Tailscale on to go live.", "warn"] : ["Mac not reachable", "Asleep, switched off, or Tailscale is off.", "off"]; }          // without Tailscale the name is unknown at once, a sleeping Mac just never answers
+function lost(what, ms) {
+  const known = /^\d+$/.test(what), [short, more, tone] = what === "401" ? ["Not recognised", "Type mac-watch in Terminal to open the page.", "warn"] : here || known ? ["Mac Watcher stopped", here ? "Type mac-watch in Terminal to start it." : "Your Mac is on. Start Mac Watcher there.", "bad"] : gone(ms < 2500);
+  refresh.lost = true; pill(short, tone); $("status").textContent = "Not live"; $("status").className = "dim"; globe.crew.forEach(d => d.on = false); document.querySelectorAll("#who button").forEach(b => b.classList.remove("on"));
+  if (S && !focus && !only) $("bigsub").textContent = `sent from this Mac, as of ${when(S.now)}`;
+  const d = el("div", tone === "bad" ? "remote" : tone === "off" ? "calm" : "", more); if (!here && S && S.saved) d.append(btn("Open the last view", () => location.href = "shortcuts://run-shortcut?name=Mac%20Watcher", "link")); if ($("using").dataset.why !== short) { put($("using"), d); $("using").dataset.why = short; }
+}
 async function refresh() {
-  try { S = await get("/api/state"); } catch (e) { $("status").textContent = e.message === "401" ? "This browser was not recognised. Type mac-watch in Terminal to open the page" : here ? "Not running" : "Cannot reach your Mac. Is it awake, with Tailscale on here?"; $("status").className = "warn"; $("mode").textContent = "Offline"; $("mode").classList.add("off"); refresh.lost = true; globe.crew.forEach(d => d.on = false); return; }
+  refresh.busy = true; const asked = performance.now();
+  try { S = await get("/api/state", 7000); } catch (e) { lost(e.message, performance.now() - asked); return; } finally { refresh.busy = false; }
   refresh.edition ??= S.edition; if (S.edition !== refresh.edition && !focus && !only && $("board").hidden && !$("why").open) return location.reload();      // Mac Watcher was updated while this page stayed open
-  if (refresh.lost) { refresh.lost = false; if (!replay && !focus) { $("mode").textContent = LIVE; $("mode").classList.remove("off"); } listen(); }
+  if (refresh.lost) { refresh.lost = false; delete $("using").dataset.why; if (!replay && !focus) { home(); } listen(); }
+  if (LAST && LAST.more) S.devices.forEach(d => d.on = false);          // what was connected then is not known now
   const had = new Map(globe.crew.map(d => [d.name, d])); globe.crew = S.devices.map(d => Object.assign(had.get(d.name) || {}, d));
   if (phone.matches) put($("who"), ...S.devices.map((d, i) => { const b = btn(d.name === "phone" ? "Phone" : d.name, () => { const n = i ? d.name : null; if (n !== focus || only) look(n); }, d.on ? "on" : ""); b.setAttribute("aria-pressed", !only && (i ? d.name : null) === focus); return b; }));
   globe.home = S.home; marks(); const act = Object.fromEntries(S.active.filter(a => lets(a.bad ? "r" : "g")).map(a => [a.cc, a.bad ? -1 : .75])); if (JSON.stringify(act) !== refresh.act) { refresh.act = JSON.stringify(act); globe.tint(act); } if (!refresh.done) { refresh.done = 1; globe.lon = S.home.lon - 35; globe.lat = 12; globe.face(S.home); }
   if (focus) return; if (only) return openApp.draw(); if (stage) grow();
   const learning = S.now < S.learn_until, left = Math.ceil((S.learn_until - S.now) / 3600);
-  $("status").textContent = LAST ? "The last view of your Mac" : !S.live ? "No traffic data arriving" : S.health.length ? "Watching, but not everything" : learning ? `Watching. Learning what is normal for ${left} more h` : "Watching"; $("status").className = S.live && !S.health.length ? "ok" : "warn";
-  $("bigsub").textContent = S.started > S.day ? `sent from this Mac since ${hm(S.started)}` : "sent from this Mac today";
+  $("status").textContent = LAST ? "The last view of your Mac" : !S.live ? "No traffic data arriving" : S.health.length ? "Watching, but not everything" : learning ? `Watching. Learning what is normal for ${left} more h` : "Watching"; $("status").className = LAST ? "dim" : S.live && !S.health.length ? "ok" : "warn";
+  $("bigsub").textContent = S.started > S.day ? `sent from this Mac since ${hm(S.started)}` : `sent from this Mac ${LAST && new Date(LAST.at * 1000).toDateString() !== new Date().toDateString() ? "that day" : "today"}` + (LAST ? `, saved ${when(LAST.at)}` : "");
   $("bigsub2").textContent = `${size(S.totals.i)} received, ${count(S.totals.r)} address${S.totals.r === 1 ? "" : "es"}` + (S.snitch ? `, ${count(S.totals.d)} blocked` : "");
   const top = Math.max(1, ...S.where.map(w => w.o)); put($("where"), ...S.where.filter(w => w.o + w.i + w.d > 0).slice(0, 7).map(w => bar(country(w.cc), size(w.o), w.o / top, w.d > 0 && !w.o)));
   put($("apps"), ...S.recent.map(a => { const d = tip(btn("", () => openApp(a.app), "line"), `Open ${a.app}`); d.append(el("span", "", a.app), el("span", "", size(a.o + a.i))); return d; }));
@@ -252,7 +278,7 @@ async function refresh() {
   // Nobody is left out: every other app that is active, blocked or has an open card gets a small light.
   const all = [...S.recent, ...(S.others || [])], small = [...new Set([...S.stopped, ...S.amber, ...all.filter(a => a.o + a.i > 0)].map(a => a.app))].filter(n => !want.includes(n) && passes(n)).slice(0, 60), stay = globe.sats.filter(s => s.small && small.includes(s.name)).map(s => s.name), lead = globe.sats.lead;
   globe.sats = [...keep, ...want.filter(n => !keep.includes(n)), ...stay, ...small.filter(n => !stay.includes(n))].map(n => { const a = all.find(r => r.app === n) || { o: 0, i: 0 }, s = old.get(n) || { name: n }; s.rate = a.o + a.i; s.hot = halted(n); s.amber = !!alertOf(n); if (s.small !== small.includes(n)) { s.small = small.includes(n); s.q = undefined; s.box = null; } return s; }); globe.sats.lead = lead;
-  put($("using"), ...S.health.map(h => el("div", "", h + ".")), ...S.using.map(u => el("div", u.kind === "remote" ? "remote" : "", u.kind === "remote" ? `${u.detail} is connected through ${u.app}` : `${u.app} is using your ${u.kind}`)));
+  put($("using"), ...(LAST && LAST.more ? [el("div", { bad: "remote", off: "calm" }[LAST.tone] || "", LAST.more)] : []), ...S.health.map(h => el("div", "", h + ".")), ...S.using.map(u => el("div", u.kind === "remote" ? "remote" : "", u.kind === "remote" ? `${u.detail} is connected through ${u.app}` : `${u.app} is using your ${u.kind}`)));
   if (S.alerts === false) $("using").append(el("div", "", "Alerts are off. Allow notifications for Mac Watch in System Settings."));
   const o = { ...S.open, n: S.open.n + (S.flags ? 1 : 0) }; $("card").classList.toggle("bad", o.bad > 0); $("card").classList.remove("amber"); $("cardt").textContent = o.bad ? `${o.bad} urgent ${o.bad > 1 ? "findings" : "finding"}` : o.n ? `${o.n} to review` : "Nothing to review";
   $("cards").textContent = o.n ? phone.matches ? "Tap to see why" : "Open the board to see why" : learning ? "New contacts are being learned, malware is still flagged" : "No unusual contacts";
@@ -276,7 +302,7 @@ function chart(S) {
   const x = e => { const r = c.getBoundingClientRect(); chart.touch = e.pointerType !== "mouse"; to(chart.D.day + (e.clientX - r.left) / r.width * dayLong(chart.D.day)); }; c.tabIndex = 0; c.setAttribute("role", "slider"); c.setAttribute("aria-label", "Your day. Left and right to move, Return to replay from there");
   c.onpointermove = e => chart.D && (e.pointerType === "mouse" || e.buttons) && x(e); c.onpointerdown = e => { if (chart.D) { c.setPointerCapture(e.pointerId); x(e); } }; c.onpointerup = e => { const r = c.getBoundingClientRect(); if (chart.over && e.clientY > r.top - 40 && e.clientY < r.bottom + 40) go(); else off(); }; c.onpointerleave = c.onpointercancel = c.onblur = off;
   c.onkeydown = e => { const D = chart.D, k = { ArrowLeft: -600, ArrowRight: 600, PageUp: -3600, PageDown: 3600 }[e.key]; if (!D) return; if (k) { e.preventDefault(); chart.touch = false; to((chart.at ?? D.now) + k); } else if (e.key === "Enter" && chart.at != null) go(); else if (e.key === "Escape") { off(); e.stopPropagation(); } }; }
-const tick = () => { if (!replay) $("clock").textContent = hm(present(), !LAST); }; tick(); setInterval(tick, 1000); refresh(); setInterval(() => document.hidden || refresh(), 4000); addEventListener("resize", () => { globe.size(); if (only ? A : S) chart(only ? { ...A, marks: [] } : S); measure(); if (stage) grow(); });
+const tick = () => { if (!replay) $("clock").textContent = hm(present(), !LAST); }; tick(); setInterval(tick, 1000); refresh(); setInterval(() => document.hidden || refresh.busy || refresh(), 4000); addEventListener("resize", () => { globe.size(); if (only ? A : S) chart(only ? { ...A, marks: [] } : S); measure(); if (stage) grow(); });
 
 // ---- full screen ----
 const full = async () => { try { await (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); } catch { const was = $("status").textContent; $("status").textContent = "Press ⌃⌘F for full screen"; setTimeout(() => $("status").textContent = was, 4000); } };
@@ -350,8 +376,8 @@ async function lastView() {
   const card = el("div", "item"), a = el("div"), b = el("div", "acts"), say = el("p", "dim"), on = V.on;
   a.append(el("b", "", on ? "On" : "Off"), el("p", V.late ? "warn" : "", V.late ? V.late + "." : on ? `Saved ${when(V.saved)}.` + (V.sent ? ` iCloud last confirmed one ${when(V.sent)}.` : " Waiting for iCloud to confirm the first one.") : V.ready ? "Nothing is saved to iCloud." : "Open the Shortcuts app once with iCloud Drive on. Then it can be switched on here."), say);
   if (on || V.ready) { const s = btn(on ? "Turn off and delete" : "Turn on", async () => { s.disabled = true; let r; try { r = await fetch("/api/lastview", { method: "POST", headers: { "X-Mac-Watch": "1", "Content-Type": "application/json" }, body: JSON.stringify({ on: !on }) }).then(r => r.json()); } catch { r = { error: "Mac Watcher did not reply." }; } if (r.error) { say.textContent = r.error; say.className = "warn"; s.disabled = false; } else pane("settings"); }, on ? "" : "primary"); b.append(s); }
-  card.append(a, b); const how = el("details", "fold"), h = el("summary"), o = el("ol"); h.append(el("b", "", "Shortcut for your iPhone and iPad")); for (const t of ["In Shortcuts, make a new shortcut and add Get File from Folder. Choose the Shortcuts folder and type the path Mac Watcher/Last view.txt.", "Below it add Get Text from Input, then Open URLs.", "Name it Mac Watcher, then choose Add to Home Screen. Allow it once to open web content."]) o.append(el("li", "", t)); how.append(h, o);
-  return [el("h3", "", "Last view while this Mac sleeps"), el("p", "", "This same page with its last data, as one file in your own iCloud Drive, saved every ten minutes while this Mac is awake. Flagged commands, settings and keys are left out, and your home is rounded to about 10 km."), card, ...(on ? [how] : [])];
+  card.append(a, b); const how = el("details", "fold"), h = el("summary"), o = el("ol"); h.append(el("b", "", "Shortcut for your iPhone and iPad")); for (const t of ["In Shortcuts, make a new shortcut and add Get File from Folder. Choose the Shortcuts folder and type the path Mac Watcher/Last view.txt.", "Below it add Get Text from Input, then Open URLs.", "Name it exactly Mac Watcher, then choose Add to Home Screen. Allow it once to open web content.", "Use this icon from now on. It opens the live page when your Mac answers, else the last view with the reason."]) o.append(el("li", "", t)); how.append(h, o);
+  return [el("h3", "", "Last view, when this Mac cannot be reached"), el("p", "", "For when it sleeps or Tailscale is off: this same page with its last data, as one file in your own iCloud Drive, saved every ten minutes while this Mac is awake. Flagged commands, settings and keys are left out, and your home is rounded to about 10 km."), card, ...(on ? [how] : [])];
 }
 // What the firewall stopped. No button lets a site through: only Little Snitch can change its own rules, so the steps are written down instead.
 function unblocking() {

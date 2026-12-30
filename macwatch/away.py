@@ -42,7 +42,7 @@ def report(s, start, end, still=False):
     for r in s.q("SELECT ip, host, port FROM incoming WHERE last>=? AND last<? AND port IN (22,5900,3283)", a, z):
         if r["ip"] not in known: remote.append(f"{r['host'] or r['ip']} through {DOORS[r['port']]}")
     return dict(start=start, end=end, still=still, sent=t["o"], received=t["i"], minutes=t["m"],
-                apps=s.q("SELECT app, SUM(bout) o FROM flows WHERE minute>=? AND minute<? GROUP BY app HAVING o>0 ORDER BY o DESC LIMIT 3", a, z),
+                apps=s.q("SELECT app, SUM(bout) o FROM flows WHERE minute>=? AND minute<? GROUP BY +app HAVING o>0 ORDER BY o DESC LIMIT 3", a, z),
                 remote=remote,
                 sensors=[f"{u['app']} used the {u['kind']}" for u in used if u["kind"] not in ("remote", "location")],
                 found=s.q("SELECT COUNT(*) n FROM findings WHERE ts>=? AND ts<?", a, z)[0]["n"])

@@ -96,8 +96,13 @@ export class Globe {
     const Q = []; for (let i = 0; i <= 40; i++) { const a = i / 40 * 2 * Math.PI; Q.push(a, 0, a, 1); } this.cone = this.buffer(new Float32Array(Q));
     this.ai = this.buffer(null); this.ri = this.buffer(null); this.max = 420; this.aData = new Float32Array(this.max * 14); this.rData = new Float32Array(600 * 11);
     this.input(); new ResizeObserver(() => this.size()).observe(canvas); this.size(); this.zoom = this.zoomTo = this.rest = this.resting();
-    this.onframe = () => {}; // 60 pictures a second look the same as 120 here and need half the power. In a window you are not using, 30 are enough.
-    let last = 0; const loop = n => { requestAnimationFrame(loop); if (n - last < (document.hasFocus() || this.tight ? 15 : 31)) return; last = n; this.draw(n); }; requestAnimationFrame(loop);
+    this.onframe = () => {}; // 60 pictures a second look the same as 120 here and need half the power. Left alone for 20 seconds, or in a window you are not using, 30 are enough: this is what a battery notices most.
+    this.moved = performance.now(); this.pictures = 0; for (const e of ["pointerdown", "pointermove", "wheel", "keydown", "focus"]) addEventListener(e, () => this.moved = performance.now(), { passive: true, capture: true });
+    let last = 0; const loop = n => {
+      const calm = !this.busy && (performance.now() - this.moved > 20000 || !document.hasFocus() && !this.tight), wait = this.off || !this.w || !this.h ? 120 : calm ? 20 : 0;          // the tree or the board is shown: nearly asleep
+      wait ? setTimeout(() => requestAnimationFrame(loop), wait) : requestAnimationFrame(loop);          // a timer, so the screen is not woken for pictures that are skipped
+      if (n - last < (calm ? 24 : 15)) return; last = n; this.pictures++; this.draw(n);
+    }; requestAnimationFrame(loop);
   }
   // The size the globe opens at. On a wide screen it stays clear of the panels; upright screens and phones have their own fit.
   resting() { return this.tight || this.w <= this.h ? 1 : .7; }
