@@ -13,7 +13,7 @@ const FRAG = `#version 300 es
 precision highp float; out vec4 o;
 `;
 const SPHERE = [HEAD + `in vec2 p; out vec2 q; void main(){ q=p; gl_Position=vec4(p,0.,1.); }`, FRAG + `
-in vec2 q; uniform vec2 uScale; uniform float uShell; uniform float uDist;
+in vec2 q; uniform vec2 uScale; uniform float uShell; uniform float uDist, uWake;
 void main(){
   vec3 rd=normalize(vec3(q/uScale,-1.)), ro=vec3(0,0,uDist);
   float b=dot(ro,rd), c=dot(ro,ro)-1., h=b*b-c; float near=length(ro-rd*b);      // closest approach to the centre
@@ -25,14 +25,16 @@ void main(){
   else { vec3 n=normalize(ro-rd*b); float day=.5+.5*dot(n,L), d=near-1.;
     col=vec3(.10,.62,.36)*(exp(-d*15.)*.62+exp(-d*4.2)*.16)*(.3+.95*day); }
   col+=vec3(.16,.42,.28)*smoothstep(.0035,.0,abs(near-uShell))*.55;                       // the thin outer shell
+  col*=.66+.34*uWake;                                                              // bare: a little darker, until there is something to show
   float g=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);        // dither: no visible bands
   o=vec4(col+(g-.5)/255.,1.);
 }`];
 // Every 8 seconds a white light passes over the land from west to east: a sharp front along one line of longitude and a fading tail.
-const DOTS = [HEAD + `in vec3 p; in float s; in float tint; uniform float uSweep; out float a; out vec3 c; void main(){ vec3 v=uRot*p; gl_Position=project(v);
+const DOTS = [HEAD + `in vec3 p; in float s; in float tint; uniform float uSweep, uWake; uniform vec3 uHome; out float a; out vec3 c; void main(){ vec3 v=uRot*p; gl_Position=project(v);
   float f=dot(v,normalize(vec3(0,0,uDist)-v)); a=smoothstep(.0,.35,f)*(.42+.58*(.5+.5*dot(v,normalize(vec3(.55,.35,.6)))));
   a*=.8+.2*sin(uTime*.7+s*40.); c=tint<0.?mix(vec3(.56,.93,.73),vec3(1.,.36,.33),-tint):mix(vec3(.50,.86,.66),vec3(.72,1.,.84),tint); a*=1.+.35*abs(tint); gl_PointSize=uPx*(.55+.45*f)*(1.+.14*abs(tint)); if(f<=0.) gl_Position=vec4(2,2,2,1);
-  if(uSweep>=0.){ float b=mod(uSweep-atan(p.x,p.z),6.2831853), w=smoothstep(0.,.03,b)*exp(-b*2.4); c=mix(c,vec3(1.),w); a=mix(a,max(a,smoothstep(0.,.3,f)),w)*(1.+.5*w); gl_PointSize*=1.+.3*w; } }`, FRAG + `
+  if(uSweep>=0.){ float b=mod(uSweep-atan(p.x,p.z),6.2831853), w=smoothstep(0.,.03,b)*exp(-b*2.4); c=mix(c,vec3(1.),w); a=mix(a,max(a,smoothstep(0.,.3,f)),w)*(1.+.5*w); gl_PointSize*=1.+.3*w; }
+  if(uWake<1.){ float d=acos(clamp(dot(p,uHome),-1.,1.))/3.1416, x=uWake*1.25-d, on=smoothstep(0.,.10,x), edge=on*exp(-max(x,0.)*11.)*step(.0001,uWake); c=mix(vec3(.60,.70,.65),c,on); a*=mix(.80,1.,on)+edge*.9; c=mix(c,vec3(.80,1.,.90),edge*.8); gl_PointSize*=1.+.35*edge; } }`, FRAG + `
 in float a; in vec3 c; void main(){ float d=length(gl_PointCoord-.5); o=vec4(c*a*smoothstep(.5,.28,d),0.); }`];
 // A streak is a ribbon along the great circle, lifted off the surface, with a moving head and a dotted tail.
 const ARC = [HEAD + `in vec2 g; in vec3 A,B; in vec4 c; in vec4 k; out vec2 q; out vec4 col; out vec3 w; out float len;
@@ -60,8 +62,8 @@ void main(){ q=g; col=c; kind=k.w; float age=k.y>0.?(uTime-k.x)/k.y:0.; if(age<0
 in vec2 q; in vec4 col; flat in float kind; void main(){ float d=length(q), v;
   if(kind<1.) v=smoothstep(.13,.0,abs(d-.74))+smoothstep(.26,.14,d); else if(kind<2.) v=smoothstep(.16,.0,abs(d-.82)); else v=exp(-d*d*9.)*.75*smoothstep(1.,.7,d)+smoothstep(.16,.09,d);
   o=vec4(col.rgb*v*col.a,0.); }`];
-const ORBIT = [HEAD + `in float t; uniform vec3 uU,uV; out float a; void main(){ vec3 v=uU*cos(t)+uV*sin(t); gl_Position=project(v); vec3 e=vec3(0,0,uDist), d=normalize(v-e); float b=dot(-e,d); vec3 n=e+d*b;
-  a=(dot(n,n)<1.&&distance(v,e)>b)?0.:.10+.10*(v.z/2.); }`, FRAG + `in float a; void main(){ o=vec4(vec3(.45,.9,.65)*a,0.); }`];
+const ORBIT = [HEAD + `in float t; uniform float uWake; uniform vec3 uU,uV; out float a; void main(){ vec3 v=uU*cos(t)+uV*sin(t); gl_Position=project(v); vec3 e=vec3(0,0,uDist), d=normalize(v-e); float b=dot(-e,d); vec3 n=e+d*b;
+  a=((dot(n,n)<1.&&distance(v,e)>b)?0.:.10+.10*(v.z/2.))*uWake; }`, FRAG + `in float a; void main(){ o=vec4(vec3(.45,.9,.65)*a,0.); }`];
 
 // Shield: a triangle mesh over the globe that lights up around each impact and fades outwards.
 const MESH = [HEAD + `in vec3 p; uniform vec4 uHit[8]; uniform vec4 uCol[8]; out vec3 c; void main(){ vec3 v=uRot*p*1.012; gl_Position=project(v); c=vec3(0);
@@ -86,7 +88,7 @@ export class Globe {
     if (!gl) throw new Error("This browser has no WebGL2");
     canvas.addEventListener("webglcontextlost", e => e.preventDefault()); canvas.addEventListener("webglcontextrestored", () => location.reload());
     this.home = { lat: 20, lon: 0 }; this.lon = 0; this.lat = 18; this.vx = 0; this.vy = 0; this.zoom = 1; this.zoomTo = 1;
-    this.spin = this.vs = 0; this.arcs = []; this.rings = []; this.sats = []; this.crew = []; this.t0 = performance.now(); this.frames = []; this.dirty = true;
+    this.wake = 1; this.bare = false; this.spin = this.vs = 0; this.arcs = []; this.rings = []; this.sats = []; this.crew = []; this.t0 = performance.now(); this.frames = []; this.dirty = true;
     this.still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.P = Object.fromEntries(Object.entries({ SPHERE, DOTS, ARC, RING, ORBIT, MESH, BEAM }).map(([k, s]) => [k, this.program(...s)]));
     this.quad = this.buffer(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
@@ -166,6 +168,17 @@ export class Globe {
     c.addEventListener("wheel", e => { e.preventDefault(); this.zoomTo = Math.max(.7, Math.min(3, this.zoomTo * Math.exp(-e.deltaY * .0015))); }, { passive: false });
     c.addEventListener("dblclick", () => { this.zoomTo = this.rest; this.face(this.home); });
   }
+  // Before anything is known the globe is bare and simply turns. With the first data it swings to home in about a second, and the data spreads over the land from there.
+  wait() {
+    let was = null; try { was = JSON.parse(localStorage.getItem("globe")); } catch { } const [lon, big, small, crew] = Array.isArray(was) && was.length === 4 && was.every(Number.isFinite) ? was : [80, 3, 14, 3], some = (n, most, x) => Array.from({ length: Math.max(0, Math.min(most, n)) }, () => ({ name: "", ...x }));
+    this.bare = true; this.wake = 0; this.lon = lon - 105; this.lat = 14;          // a third of a turn before the place it was last time
+    this.sats = [...some(big, 5), ...some(small, 60, { small: true })]; this.crew = some(crew, 6, { on: true });          // as many grey lights as last time. They become your apps and devices.
+  }
+  keep() { try { const n = this.sats.filter(s => s.small).length, was = JSON.stringify([Math.round(this.home.lon), this.sats.length - n, n, this.crew.length]); if (was !== this.kept) localStorage.setItem("globe", this.kept = was); } catch { } }
+  arrive(p) {
+    if (!this.bare) { this.lon = p.lon - 35; this.lat = 12; this.face(p); return; } this.bare = false; if (this.still) { this.wake = 1; this.lon = p.lon; this.lat = Math.max(-40, Math.min(40, p.lat * .7)); return; }
+    let d = ((p.lon - this.lon) % 360 + 360) % 360; this.swing = { t: this.now(), life: .8 + d / 450, lon: this.lon, d, lat: this.lat, to: Math.max(-40, Math.min(40, p.lat * .7)), p };      // always on in the way it was turning
+  }
   face(p) { this.goal = { lat: Math.max(-40, Math.min(40, p.lat * .7)), lon: p.lon }; this.vx = this.vy = 0; }
   streak(from, to, { color = GREEN, life = 2.6, delay = 0, width = 1, bright = 1 } = {}) {
     const a = vec(from.lat, from.lon), b = vec(to.lat, to.lon), an = Math.acos(Math.max(-1, Math.min(1, dot(a, b)))); if (an < .004) return;
@@ -183,11 +196,17 @@ export class Globe {
     if (this.off) { this.prev = ms; return this.onframe(this.now()); }      // the tree is shown: rest
     if (!this.w || !this.h || this.gl.isContextLost()) { this.prev = ms; return; }      // board is open, or the graphics chip was reset
     const g = this.gl, T = this.now(), dt = Math.min((ms - (this.prev || ms)) / 1000, .1); this.prev = ms; if (dt) { this.frames.push(dt); if (this.frames.length > 240) this.frames.shift(); }
-    if (!this.held) {
+    if (this.bare && !this.held) { if (!this.still) this.lon += 16 * dt; }
+    else if (this.swing && !this.held) {
+      const s = this.swing, k = Math.min(1, (T - s.t) / s.life), v = Math.min(3, 16 * s.life / Math.max(s.d, 1)), e = k * v * (1 - k) ** 2 + k * k * (3 - 2 * k); this.lon = s.lon + s.d * e; this.lat = s.lat + (s.to - s.lat) * (k * k * (3 - 2 * k)); this.vx = this.vy = 0;      // starts at the speed it had, ends at rest
+      if (k > .72) { if (!s.lit) { s.lit = true; const at = T + .05; this.ripple(s.p, WHITE, at, .11); this.ripple(s.p, GREEN, at + .28, .17); this.hit(s.p, GREEN, at, 1.6); } }
+      if (k >= 1) { this.lon = ((this.lon + 180) % 360 + 360) % 360 - 180; this.swing = null; this.touched = T; }
+    } else if (!this.held) {
       const f = Math.exp(-dt * 2.6); this.lon += this.vx * dt; this.lat = Math.max(-75, Math.min(75, this.lat + this.vy * dt)); this.vx *= f; this.vy *= f;
       if (this.goal) { const k = 1 - Math.exp(-dt * 2.4), dl = ((this.goal.lon - this.lon + 540) % 360 + 360) % 360 - 180; this.lon += dl * k; this.lat += (this.goal.lat - this.lat) * k; if (Math.abs(dl) < .05) this.goal = null; }
       else if (!this.still && T - (this.touched || -9) > 4) { const sway = Math.sin(T * .05) * 38, want = this.home.lon + sway, dl = ((want - this.lon + 540) % 360 + 360) % 360 - 180; this.lon += dl * (1 - Math.exp(-dt * .35)); }
-    } else this.goal = null;
+    } else this.goal = this.swing = null;
+    if (!this.bare && this.wake < 1 && !(this.swing && !this.swing.lit)) this.wake = Math.min(1, this.wake + dt / 1.5);
     const rest = this.w ? this.resting() : this.rest; if (rest !== this.rest) { this.zoomTo *= rest / this.rest; this.rest = rest; if (this.still) this.zoom = this.zoomTo; }      // the screen was turned
     this.zoom += (this.zoomTo - this.zoom) * (1 - Math.exp(-dt * (this.now() < 3 ? 2 : 9)));
     const a = -this.lon * D, b = this.lat * D, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
@@ -196,14 +215,15 @@ export class Globe {
     g.viewport(0, -Math.round((this.shift || 0) * this.dpr), this.c.width, this.c.height); g.disable(g.DEPTH_TEST); g.disable(g.BLEND);
     const use = (P, asp1) => { g.useProgram(P.p); const u = P.u; if (u.uRot) g.uniformMatrix3fv(u.uRot, false, this.m); if (u.uScale) g.uniform2f(u.uScale, this.sx, this.sy); if (u.uDist) g.uniform1f(u.uDist, DIST); if (u.uTime) g.uniform1f(u.uTime, T); if (u.uAspect) g.uniform1f(u.uAspect, asp); for (let i = 0; i < 6; i++) { g.disableVertexAttribArray(i); g.vertexAttribDivisor(i, 0); } };
     const attr = (P, n, s, st, off, div) => { const l = P.a(n); if (l < 0) return; g.enableVertexAttribArray(l); g.vertexAttribPointer(l, s, g.FLOAT, false, st * 4, off * 4); g.vertexAttribDivisor(l, div || 0); };
-    let P = this.P.SPHERE; use(P); g.uniform1f(P.u.uShell, this.tight && this.fit ? 1.12 : 1.19); g.bindBuffer(g.ARRAY_BUFFER, this.quad); attr(P, "p", 2, 2, 0); g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+    const home = vec(this.home.lat, this.home.lon); let P = this.P.SPHERE; use(P); g.uniform1f(P.u.uWake, this.wake); g.uniform1f(P.u.uShell, this.tight && this.fit ? 1.12 : 1.19); g.bindBuffer(g.ARRAY_BUFFER, this.quad); attr(P, "p", 2, 2, 0); g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
     g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE);
-    if (this.dots) { P = this.P.DOTS; use(P); g.uniform1f(P.u.uSweep, this.still ? -1 : T % 8 / 8 * 2 * Math.PI); g.uniform1f(P.u.uPx, Math.max(1.6, this.c.height * this.zoom * (this.fit || Math.min(1, asp * 1.1)) * .0040)); g.bindBuffer(g.ARRAY_BUFFER, this.dots); attr(P, "p", 3, 4, 0); attr(P, "s", 1, 4, 3); g.bindBuffer(g.ARRAY_BUFFER, this.tb); if (this.tinting > 0) { this.tinting -= dt; const k = 1 - Math.exp(-dt * 5); for (let i = 0; i < this.dotN; i++) this.tints[i] += (this.goalTint[i] - this.tints[i]) * k; g.bufferData(g.ARRAY_BUFFER, this.tints, g.DYNAMIC_DRAW); } attr(P, "tint", 1, 1, 0); g.drawArrays(g.POINTS, 0, this.dotN); }
+    if (this.dots) { P = this.P.DOTS; use(P); g.uniform1f(P.u.uWake, this.wake); g.uniform3fv(P.u.uHome, home); g.uniform1f(P.u.uSweep, this.still ? -1 : T % 8 / 8 * 2 * Math.PI); g.uniform1f(P.u.uPx, Math.max(1.6, this.c.height * this.zoom * (this.fit || Math.min(1, asp * 1.1)) * .0040)); g.bindBuffer(g.ARRAY_BUFFER, this.dots); attr(P, "p", 3, 4, 0); attr(P, "s", 1, 4, 3); g.bindBuffer(g.ARRAY_BUFFER, this.tb); if (this.tinting > 0) { this.tinting -= dt; const k = 1 - Math.exp(-dt * 5); for (let i = 0; i < this.dotN; i++) this.tints[i] += (this.goalTint[i] - this.tints[i]) * k; g.bufferData(g.ARRAY_BUFFER, this.tints, g.DYNAMIC_DRAW); } attr(P, "tint", 1, 1, 0); g.drawArrays(g.POINTS, 0, this.dotN); }
     this.hits = this.hits.filter(h => T < h.t + h.life);
     if (this.hits.some(h => T >= h.t)) { const a = new Float32Array(32).fill(-99), c = new Float32Array(32); const loud = this.hits.filter(h => h.loud && T >= h.t); this.hits.forEach((h, i) => { const dim = !h.loud && loud.some(l => dot(l.v, h.v) > .6) ? .25 : 1; a.set([...h.v, h.t], i * 4); c.set([...h.c.map(x => x * dim), h.life], i * 4); });      // green steps back beside amber or red
       P = this.P.MESH; use(P); g.uniform4fv(P.u["uHit[0]"], a); g.uniform4fv(P.u["uCol[0]"], c); g.bindBuffer(g.ARRAY_BUFFER, this.net); attr(P, "p", 3, 3, 0); g.drawArrays(g.LINES, 0, this.netN); }
     // app orbits
-    P = this.P.ORBIT; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.orb); attr(P, "t", 1, 1, 0);
+    const W = this.bare || this.swing && !this.swing.lit ? 0 : Math.min(1, this.wake * 2.2); P = this.P.ORBIT; use(P); g.uniform1f(P.u.uWake, .5 + .5 * W); const last_ = Math.max(1, this.sats.length - 1), turn = (i, n = last_) => W && Math.max(0, Math.min(1, this.wake * 2.4 - i / n * 1.4)), tone = (c, k) => c.map((x, j) => [.44, .52, .48][j] * (1 - k) + x * k); this.sats.forEach((s, i) => s.lit = turn(i));          // grey first, then one after another in its own colour
+    g.bindBuffer(g.ARRAY_BUFFER, this.orb); attr(P, "t", 1, 1, 0);
     const lights = [], TURN = Math.PI * 2, crowd = this.sats.filter(s => s.small); this.sats.filter(s => !s.small).forEach((s, i) => { const r = this.fit && this.tight ? 1.07 + i * .02 : this.fit ? 1.23 + i * .02 : 1.26 + i * .05, tilt = [.55, -.6, 1.05, -1.1, .85][i % 5], u = [r, 0, 0], v = [0, r * Math.sin(tilt), r * Math.cos(tilt)], yaw = i * 1.3, cy = Math.cos(yaw), sy = Math.sin(yaw), Y = q => [q[0] * cy + q[2] * sy, q[1], -q[0] * sy + q[2] * cy], U = Y(u), V = Y(v);
       g.uniform3fv(P.u.uU, U); g.uniform3fv(P.u.uV, V); g.drawArrays(g.LINE_STRIP, 0, 201);
       const an = (this.still ? 0 : T * (.075 - i * .008)) + i * 2.1, p = [0, 1, 2].map(j => U[j] * Math.cos(an) + V[j] * Math.sin(an)); s.v = p; s.shown = !this.hidden(p); if (s.shown) lights.push({ p, s }); });
@@ -214,25 +234,33 @@ export class Globe {
       row.forEach((s, i) => { const goal = i / crowd.length * TURN; s.q = s.q === undefined ? goal : s.q + Math.atan2(Math.sin(goal - s.q), Math.cos(goal - s.q)) * ease; const an = s.q + this.spin, p = [0, 1, 2].map(j => U[j] * Math.cos(an) + V[j] * Math.sin(an)); s.v = p; s.shown = !this.hidden(p); if (s.shown) lights.push({ p, s }); }); }
     if (!crowd.length) this.ring = null;
     const hv = this.rot(vec(this.home.lat, this.home.lon)); if (this.facing(hv) > 0) { P = this.P.BEAM; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.cone); attr(P, "g", 2, 2, 0);
-      for (const { p, s } of lights) { s.beam = (s.beam || 0) * Math.exp(-dt * .9); if (s.beam > .03) { g.uniform3fv(P.u.uFrom, p); g.uniform3fv(P.u.uTo, hv); g.uniform1f(P.u.uA, Math.min(1, s.beam)); g.uniform3fv(P.u.uC, s.glow && s.glow !== GREEN && s.glow !== WHITE ? s.glow.map(x => x * .85) : [.22, .85, .48]); g.drawArrays(g.TRIANGLE_STRIP, 0, 82); } } }
+      for (const { p, s } of lights) { s.beam = (s.beam || 0) * Math.exp(-dt * .9); if (s.beam > .03 && W) { g.uniform3fv(P.u.uFrom, p); g.uniform3fv(P.u.uTo, hv); g.uniform1f(P.u.uA, Math.min(1, s.beam) * s.lit); g.uniform3fv(P.u.uC, s.glow && s.glow !== GREEN && s.glow !== WHITE ? s.glow.map(x => x * .85) : [.22, .85, .48]); g.drawArrays(g.TRIANGLE_STRIP, 0, 82); } } }
     this.arcs = this.arcs.filter(x => T < x.t + x.life); let n = 0; const A = this.aData;
-    for (const x of this.arcs) { if (T < x.t) continue; A.set([...x.a, ...x.b, ...x.color, x.bright, x.t, x.life, x.lift, .0125 * x.width * Math.sqrt(this.zoom)], n * 14); n++; }
+    for (const x of this.arcs) { if (T < x.t || !W) continue; A.set([...x.a, ...x.b, ...x.color, x.bright, x.t, x.life, x.lift, .0125 * x.width * Math.sqrt(this.zoom)], n * 14); n++; }
     if (n) { P = this.P.ARC; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.ribbon); attr(P, "g", 2, 2, 0); g.bindBuffer(g.ARRAY_BUFFER, this.ai); g.bufferData(g.ARRAY_BUFFER, A.subarray(0, n * 14), g.DYNAMIC_DRAW); attr(P, "A", 3, 14, 0, 1); attr(P, "B", 3, 14, 3, 1); attr(P, "c", 4, 14, 6, 1); attr(P, "k", 4, 14, 10, 1); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, this.ribbonN, n); }
     this.rings = this.rings.filter(x => T < x.t + x.life); let m = 0; const R = this.rData, put = (a, c, al, k) => { if (m < 600) { R.set([...a, ...c, al, ...k], m * 11); m++; } };
-    put(vec(this.home.lat, this.home.lon), WHITE, .95, [0, 0, .034, 0]); for (const p of this.places || []) put(p.v, p.color || GREEN, .8, [0, 0, .016, 0]);
+    if (W) put(home, WHITE, .95, [0, 0, .034, 0]); for (const p of this.places || []) put(p.v, p.color || GREEN, .8 * W, [0, 0, .016, 0]);
     for (const x of this.rings) if (T >= x.t) put(x.a, x.color, .9, [x.t, x.life, x.r, 1]);
     // The owner's light rides the outer shell, on the circle where the shell meets the eye, so it is never hidden.
     // Connected devices circle at even distances. One that disconnects turns grey and glides to a fixed place at the side, just inside the ring.
     const R0 = this.tight && this.fit ? 1.12 : 1.19, z0 = R0 * R0 / DIST, r0 = R0 * Math.sqrt(1 - z0 * z0 / (R0 * R0)), at = (q, k = 1) => [r0 * k * Math.cos(q), r0 * k * Math.sin(q), z0], TAU = Math.PI * 2;
     this.crew.forEach((d, i) => { const n = this.crew.length, goal = d.on ? .6 - (this.still ? 0 : T * .11) - i * TAU / n : (i % 2 ? Math.PI + .22 : -.22) + (i % 2 ? 1 : -1) * (i >> 1) * .3, ease = this.still ? 1 : 1 - Math.exp(-dt * 1.6); d.lit = d.lit === undefined ? +d.on : d.lit + (d.on - d.lit) * ease;
-      d.q = d.q === undefined ? goal : d.q + Math.atan2(Math.sin(goal - d.q), Math.cos(goal - d.q)) * (d.on ? Math.max(ease, d.lit > .98 ? 1 : 0) : ease); const L = d.lit; d.v = at(d.q, .91 + .09 * L);
-      if (L > .02) for (let j = 26; j > 0; j--) put(at(d.q + j * .0125), [.7, 1, .84], .34 * L * Math.pow(1 - j / 27, 1.8), [0, 0, .05 * (1 - j / 34), 2]);
-      put(d.v, [.36 + .64 * L, .41 + .59 * L, .39 + .61 * L], .75 + .25 * L, [0, 0, .05 + L * (.03 + .006 * Math.sin(T * 2.1 + i)), 2]); });
-    for (const { p, s } of lights) put(p, s.hot ? RED : s.amber ? AMBER : [.62, 1, .78], .95, [0, 0, (s.amber && !this.still ? .056 + .01 * Math.sin(T * 2.4) : .05) * (s.small ? s.hot || s.amber ? .72 : .56 : 1), 2]);
+      d.q = d.q === undefined ? goal : d.q + Math.atan2(Math.sin(goal - d.q), Math.cos(goal - d.q)) * (d.on ? Math.max(ease, d.lit > .98 ? 1 : 0) : ease); const L = d.lit, K = turn(i, Math.max(1, n)); d.k = K; d.v = at(d.q, .91 + .09 * L);
+      if (L > .02) for (let j = 26; j > 0; j--) put(at(d.q + j * .0125), tone([.7, 1, .84], K), (.13 + .21 * K) * L * Math.pow(1 - j / 27, 1.8), [0, 0, .05 * (1 - j / 34), 2]);
+      put(d.v, tone([.36 + .64 * L, .41 + .59 * L, .39 + .61 * L], K), .75 + .25 * L, [0, 0, .05 + L * (.03 + .006 * Math.sin(T * 2.1 + i)), 2]); });
+    for (const { p, s } of lights) put(p, tone(s.hot ? RED : s.amber ? AMBER : [.62, 1, .78], s.lit), .8 + .15 * s.lit, [0, 0, (s.amber && !this.still ? .056 + .01 * Math.sin(T * 2.4) : .05) * (s.small ? s.hot || s.amber ? .72 : .56 : 1), 2]);
     P = this.P.RING; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.quad); attr(P, "g", 2, 2, 0); g.bindBuffer(g.ARRAY_BUFFER, this.ri); g.bufferData(g.ARRAY_BUFFER, R.subarray(0, m * 11), g.DYNAMIC_DRAW); attr(P, "a", 3, 11, 0, 1); attr(P, "c", 4, 11, 3, 1); attr(P, "k", 4, 11, 7, 1); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, m);
     this.onframe(T);
   }
 }
+// The one globe of the page. Whoever comes first makes it: the start of the page, or the page itself when it was saved to iCloud.
+export const phone = matchMedia("(max-width:699px),(max-height:500px) and (pointer:fine)"), side = matchMedia("(min-width:700px) and (max-height:500px) and (pointer:coarse)");
+let one; export function open() {
+  if (one) return one; const canvas = document.getElementById("globe"); try { one = new Globe(canvas); } catch (e) { console.warn(e); one = flat(); }
+  one.tight = phone.matches; one.low = side.matches; if (!one.flat) { one.wait(); fit(); one.zoomTo = one.rest = one.resting(); one.zoom = one.still ? one.zoomTo : one.zoomTo * .8; } one.land("/land.bin"); return one;
+}
+// The free height between the panels, for an upright screen
+export function fit() { const B = s => document.querySelector("#live " + s).getBoundingClientRect(), r = B(".tr"), low = r.top > innerHeight / 2; one.frame(Math.max(B(".tl").bottom, low ? 0 : r.bottom), Math.min(B(".br").top, low ? r.top : innerHeight, B(".bl").height ? B(".bl").top : innerHeight)); }
 export { GREEN, RED, WHITE, AMBER };
 /** Stands in when the browser has no WebGL2, so the numbers and the board still work. */
 export function flat() {

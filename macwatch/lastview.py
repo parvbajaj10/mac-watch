@@ -40,7 +40,7 @@ def pack(data, web=WEB, hide=()):
     for w in hide: said = re.sub(re.escape(json.dumps(w)[1:-1]), "hidden", said, flags=re.I)
     data = dict(json.loads(said), land=land, files={n: read(n) for n in ("globe.js", "tree.js", "app.js", "last.js", "style.css", "land.txt")})
     packed = base64.b64encode(gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 9)).decode()
-    page = re.sub(r'<link rel="(manifest|apple-touch[^"]*|stylesheet)"[^>]*>\n?', "", read("index.html")); start = '<script type="module" src="/start.js"></script>'
+    page = re.sub(r'<link rel="(manifest|modulepreload|apple-touch[^"]*|stylesheet)"[^>]*>\n?', "", read("index.html")); start = '<script type="module" src="/start.js"></script>'
     if page.count(start) != 1 or page.count('<meta charset="utf-8">') != 1: raise ValueError("the page is not laid out as expected")
     rules = policy(data.get("door")); page = page.replace(start, f'<script type="text/plain" id="packed">{packed}</script>{BOOT}').replace('<meta charset="utf-8">', f'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{rules}">')
     return "data:text/html;base64," + base64.b64encode(page.encode()).decode()

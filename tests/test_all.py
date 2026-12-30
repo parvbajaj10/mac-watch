@@ -3749,7 +3749,7 @@ class LastViews(unittest.TestCase):
     def test_the_saved_page_may_ask_only_this_mac(self):
         with tempfile.TemporaryDirectory() as d:
             e, c, L = self.make(d); L.switch(True); page, D = self.opened(d, L.path); self.assertEqual(D["door"], ""); self.assertNotIn("connect-src", page.split('id="packed"')[0])
-            e.s.set("phone", dict(host="mac.tail1.ts.net", user="me@x")); L.save(); page, D = self.opened(d, L.path); self.assertEqual(D["door"], "http://mac.tail1.ts.net"); self.assertIn("img-src data: blob: http://mac.tail1.ts.net; connect-src http://mac.tail1.ts.net;", page); self.assertIn('class="pill off">Checking<', page)
+            e.s.set("phone", dict(host="mac.tail1.ts.net", user="me@x")); L.save(); page, D = self.opened(d, L.path); self.assertEqual(D["door"], "http://mac.tail1.ts.net"); self.assertIn("img-src data: blob: http://mac.tail1.ts.net; connect-src http://mac.tail1.ts.net;", page); self.assertIn('class="pill off">Connecting<', page)
             e.s.set("phone", dict(host='x"; script-src *', user="me@x")); L.save(); self.assertEqual(self.opened(d, L.path)[1]["door"], "")
     def test_off_until_switched_on_and_gone_after(self):
         with tempfile.TemporaryDirectory() as d:

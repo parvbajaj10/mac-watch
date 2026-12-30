@@ -1,4 +1,4 @@
-import { Globe, flat, GREEN, AMBER, RED, WHITE, vec } from "/globe.js";
+import { open as openGlobe, fit, phone, side, GREEN, AMBER, RED, WHITE, vec } from "/globe.js";
 import { Tree } from "/tree.js";
 const $ = id => document.getElementById(id), el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
 const size = n => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + u[i]; };
@@ -11,7 +11,7 @@ const post = (u, b) => fetch(u, { method: "POST", headers: { "X-Mac-Watch": "1",
 const put = (n, ...k) => n.replaceChildren(...k);
 
 let panels = []; const measure = () => { panels = [...document.querySelectorAll('#live section')].map(s => s.getBoundingClientRect()).filter(r => r.width && r.height); upright(); };
-function upright() { const B = s => document.querySelector("#live " + s).getBoundingClientRect(); const r = B(".tr"), low = r.top > innerHeight / 2; globe.frame(Math.max(B(".tl").bottom, low ? 0 : r.bottom), Math.min(B(".br").top, low ? r.top : innerHeight, B(".bl").height ? B(".bl").top : innerHeight)); }
+function upright() { fit(); }
 // The activity list: newest at the bottom, older lines fade towards the top. While you read older ones it holds still, and returns to the newest after half a minute.
 let reading; const LOG = $("log"), fade = () => { const up = -LOG.scrollTop / (LOG.firstChild && LOG.firstChild.getBoundingClientRect().height || 20); [...LOG.children].forEach((li, i) => li.style.opacity = Math.max(.2, Math.min(1, 1 - (i - up) * .085))); };
 const feed = rows => { if (Math.abs(LOG.scrollTop) > 2) return; put(LOG, ...rows); LOG.scrollTop = 0; fade(); };
@@ -19,10 +19,10 @@ LOG.addEventListener("scroll", () => { fade(); clearTimeout(reading); if (Math.a
 // Opened from iCloud while the Mac sleeps: the same page with the last data it had
 const LAST = window.LAST || null; let LIVE = LAST ? LAST.door ? "Checking" : `Saved ${when(LAST.at)}` : "Live"; const present = () => LAST ? LAST.at : Date.now() / 1000;
 let S = null, replay = null, shown = 0, mouse = null;
-const places = new Map(), globe = (() => { try { return new Globe($("globe")); } catch (e) { console.warn(e); return flat(); } })(); if (globe.flat) document.body.append(el("p", "noglobe", "This browser cannot draw the globe.")); globe.land("/land.bin"); window.globe = globe;
+const places = new Map(), globe = openGlobe(); if (globe.flat) document.body.append(el("p", "noglobe", "This browser cannot draw the globe.")); window.globe = globe;
 // The state in the corner. Green is only for what is live right now, grey is normal but not live, amber is something you can fix, red is broken.
 const pill = (text, tone = "") => { $("mode").textContent = text; $("mode").className = "pill" + (tone ? " " + tone : ""); }, home = () => pill(LIVE, LAST ? LAST.tone ?? "off" : ""); home();
-const phone = matchMedia("(max-width:699px),(max-height:500px) and (pointer:fine)"), side = matchMedia("(min-width:700px) and (max-height:500px) and (pointer:coarse)"), slim = () => phone.matches || side.matches; globe.tight = phone.matches; globe.low = side.matches; side.addEventListener("change", () => { globe.low = side.matches; if (S) refresh(); }); phone.addEventListener("change", () => { globe.tight = phone.matches; if (S) refresh(); }); if (phone.matches && !globe.still) globe.zoom = .5;      // the globe rises into place
+const slim = () => phone.matches || side.matches; side.addEventListener("change", () => { globe.low = side.matches; if (S) refresh(); }); phone.addEventListener("change", () => { globe.tight = phone.matches; if (S) refresh(); });
 
 // ---- traffic to light ----
 // Amber belongs to an open alert: the app's light with everything between it and this Mac, and out in the world only the lines to the sites the alert is about. Red stays for malware and blocked.
@@ -116,7 +116,7 @@ function addReport(name) {
 }
 // A tap on a device's light or its name opens that device. A drag still turns the globe.
 let press = null; $("globe").addEventListener("pointerdown", e => press = [e.clientX, e.clientY, e.timeStamp]);
-const reach = d => d.small ? 15 : 34, touched = (x, y) => [...globe.crew, ...(focus ? [] : globe.sats.filter(s => s.shown).map(s => Object.assign(s, { app: true })))].filter(d => d.v).map(d => { const [a, b] = globe.screen(d.v), w = d.box; return [w && x > w[0] - 6 && x < w[0] + w[1] + 6 && Math.abs(y - b) < 22 ? 0 : Math.hypot(a - x, b - y), d]; }).filter(h => h[0] < reach(h[1])).sort((a, b) => a[0] - b[0])[0];
+const reach = d => d.small ? 15 : 34, touched = (x, y) => [...globe.crew.filter(d => d.name), ...(focus ? [] : globe.sats.filter(s => s.shown && s.name).map(s => Object.assign(s, { app: true })))].filter(d => d.v).map(d => { const [a, b] = globe.screen(d.v), w = d.box; return [w && x > w[0] - 6 && x < w[0] + w[1] + 6 && Math.abs(y - b) < 22 ? 0 : Math.hypot(a - x, b - y), d]; }).filter(h => h[0] < reach(h[1])).sort((a, b) => a[0] - b[0])[0];
 $("globe").addEventListener("pointerup", e => { if (!press || e.timeStamp - press[2] > 600 || Math.hypot(e.clientX - press[0], e.clientY - press[1]) > 10) return; const h = touched(e.clientX, e.clientY); if (!h) return; if (h[1].app) return openApp(h[1].name); const n = h[1].name === globe.crew[0].name ? null : h[1].name; if (n !== focus || only) look(n); });
 
 // ---- labels ----
@@ -125,18 +125,19 @@ const label = i => pool[i] || (pool[i] = $("labels").appendChild(el("div")));
 const counter = () => { if (S && !focus && !only) { const to = S.totals.o; const n = performance.now(), k = 1 - Math.exp(-Math.min(1, (n - (counter.at || n)) / 1000) * 5); counter.at = n; shown = Math.abs(to - shown) < 500 ? to : shown + (to - shown) * k; const t = size(shown); if ($("big").textContent !== t) $("big").textContent = t; } };
 globe.onframe = T => {
   if (stage) return counter();      // the tree has its own labels
+  if (globe.bare || globe.swing && !globe.swing.lit) { counter(); for (const n of pool) n.style.opacity = 0; return; } const dawn = globe.wake == null ? 1 : Math.min(1, globe.wake * 1.8);      // names come with the data, once home is in sight
   boxes = []; let i = 0; const spots = [];
   const place = (v, cls, text, bold, dx, alpha) => { let [x, y] = globe.screen(v); const w = (text.length + (bold || "").length) * 6.7 + 8; if (x < 0 || x > innerWidth) return false;
     const free = d => { const l = x + d, r = l + w; return l >= 4 && r <= innerWidth - 4 && !panels.some(p => l < p.right + 8 && p.left - 8 < r && y - 10 < p.bottom && p.top < y + 10) && !boxes.some(b => Math.abs(b[1] - y) < 15 && l < b[0] + b[2] && b[0] < r); };
     if (!free(dx)) { if (cls.startsWith("place")) return false; const side = dx > 0 ? 4 - dx - w : 16, y0 = y; let ok = false; for (const up of cls === "app hot" ? [0, -17, 17, -34, 34] : [0]) { y = y0 + up; if (up && free(dx)) { ok = true; break; } if (free(side)) { dx = side; ok = true; break; } } if (!ok) return false; }      // no room on this side: try the other
-    boxes.push([x + dx, y, w]); place.at = [x + dx, w]; const n = label(i++), k = cls + bold + text; if (n._k !== k) { n._k = k; n.className = cls; put(n, ...(bold ? [el("b", "", bold + " ")] : []), text); } n.style.transform = `translate3d(${(x + dx).toFixed(1)}px,${(y - 8).toFixed(1)}px,0)`; n.style.opacity = alpha.toFixed(2); return true; };
+    boxes.push([x + dx, y, w]); place.at = [x + dx, w]; const n = label(i++), k = cls + bold + text; if (n._k !== k) { n._k = k; n.className = cls; put(n, ...(bold ? [el("b", "", bold + " ")] : []), text); } n.style.transform = `translate3d(${(x + dx).toFixed(1)}px,${(y - 8).toFixed(1)}px,0)`; n.style.opacity = (alpha * dawn).toFixed(2); return true; };
   const edge = v => Math.max(0, Math.min(1, globe.facing(v) / .22));
   const h = globe.rot(vec(globe.home.lat, globe.home.lon)); if (edge(h) > 0) place(h, "home", globe.home.label || "Home", "", 14, edge(h));
-  for (const [k, d] of globe.crew.entries()) if (d.v) { const t = `Your ${d.name}`; d.box = place(d.v, (d.on ? "owner" : "owner off") + ((k ? d.name : null) === focus ? " here" : ""), "", t, d.v[0] < 0 ? -14 - (t.length + 1) * 7.4 : 16, 1) ? place.at : null; }
+  for (const [k, d] of globe.crew.entries()) if (d.v) { const t = `Your ${d.name}`; d.box = place(d.v, (d.on ? "owner" : "owner off") + ((k ? d.name : null) === focus ? " here" : ""), "", t, d.v[0] < 0 ? -14 - (t.length + 1) * 7.4 : 16, d.k ?? 1) ? place.at : null; }
   for (const s of globe.sats) if (s.small && s.shown && s.v) { const [a, b] = globe.screen(s.v); spots.push([a, b, { light: s }]); }
-  for (const s of globe.sats) if (s.v && s.shown && (!s.small || s.hot)) s.box = place(s.v, s.hot ? "app hot" : s.amber ? "app amber" : "app", s.hot ? s.hot : slim() ? "" : s.note || (s.rate ? size(s.rate) : ""), s.name, 14, 1) ? place.at : null;
+  for (const s of globe.sats) if (s.v && s.shown && (!s.small || s.hot)) s.box = place(s.v, s.hot ? "app hot" : s.amber ? "app amber" : "app", s.hot ? s.hot : slim() ? "" : s.note || (s.rate ? size(s.rate) : ""), s.name, 14, s.lit ?? 1) ? place.at : null;
   // The small lights carry their name too, cut short, on the side that faces away from the globe. Where two would overlap, the busier one keeps it, and pointing at a light always shows it in full.
-  for (const s of globe.sats) if (s.small && !s.hot && s.shown && s.v) { if (side.matches && !s.amber) { s.box = null; continue; } const w = s.name.replace(/^[a-z]{2,4}\.[\w-]+\.(?=.)/, ""), n = w.length > SHORT ? w.slice(0, SHORT - 1).trimEnd() + "\u2026" : w; s.box = place(s.v, s.amber ? "app tiny amber" : "app tiny", "", n, s.v[0] < 0 ? -(n.length * 6.1 + 16) : 10, .72) ? place.at : null; }
+  for (const s of globe.sats) if (s.small && !s.hot && s.shown && s.v) { if (side.matches && !s.amber) { s.box = null; continue; } const w = s.name.replace(/^[a-z]{2,4}\.[\w-]+\.(?=.)/, ""), n = w.length > SHORT ? w.slice(0, SHORT - 1).trimEnd() + "\u2026" : w; s.box = place(s.v, s.amber ? "app tiny amber" : "app tiny", "", n, s.v[0] < 0 ? -(n.length * 6.1 + 16) : 10, .72 * (s.lit ?? 1)) ? place.at : null; }
   const near = [...places.entries()].filter(([k, p]) => T - p.at < 45 || (places.delete(k), false)).map(e => e[1]).filter(p => focus || lets(KIND.get(p.color) || "g")).sort((a, b) => (b.color === RED) - (a.color === RED) || (b.color === AMBER) - (a.color === AMBER) || b.bytes - a.bytes);
   globe.places = near.slice(0, 60);
   let n = 0; for (const p of near) { const v = globe.rot(p.v), a = edge(v); if (a <= 0) continue; const [x, y] = globe.screen(v); spots.push([x, y, p]); if (n < (slim() ? 2 : 9) && place(v, p.color === AMBER ? "place amber" : "place", p.city ? p.city.split(" (")[0] : country(p.cc), "", 10, a * Math.min(1, (45 - (T - p.at)) / 6))) n++; }
@@ -232,10 +233,11 @@ async function knock() {
   if (!LAST || !LAST.door || document.hidden || knock.busy) return; knock.busy = true; const t = performance.now(), say = (x, tone = "warn") => { LIVE = x; LAST.tone = tone; if (!replay) { home(); } if (S) refresh(); }, ask = "/favicon.ico?" + Date.now();
   try {
     if (!navigator.onLine) return say(gone());
-    try { await LAST.ask(LAST.door + ask, { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(6000) }); }
+    let there = true;          // the app itself asks for real data, so it never goes live for a Mac that cannot give any yet
+    try { const r = await LAST.ask(LAST.door + (LAST.own ? "/api/state" : ask), { ...(LAST.own ? {} : { mode: "no-cors" }), cache: "no-store", signal: AbortSignal.timeout(6000) }); there = !LAST.own || r.ok; }
     catch { return say(gone(performance.now() - t < 2500)); }          // without Tailscale the name is unknown at once, a sleeping Mac just never answers
     const wide = await new Promise(y => { const i = new Image(); i.onload = () => y(i.naturalWidth); i.onerror = () => y(0); i.src = LAST.door + ask; });          // a single point instead of the icon: it is switched off
-    if (wide === 1) { LAST.off = true; return say("Switched off", "off"); } if (!wide) return say("Mac Watcher stopped", "bad");
+    if (wide === 1) { LAST.off = true; return say("Switched off", "off"); } if (!wide || !there) return say("Mac Watcher stopped", "bad");
     say("Opening live", ""); location.replace(LAST.door + (LAST.own ? "/?now" : "/"));
   } finally { knock.busy = false; }
 }
@@ -255,6 +257,8 @@ function marks() {
 // A slim row: a name and one line on the left, and a switch, a small button or a number on the right. What needs more room opens with a tap.
 const said_ = (title, note) => { const a = el("div"); a.append(el("b", "", title), ...(note ? [el("p", "", note)] : [])); return a; };
 const row_ = (title, note, right = [], cls = "") => { const d = el("div", `item ${cls}`), b = el("div", "acts"); b.append(...right); d.append(said_(title, note), ...(right.length ? [b] : [])); return d; };
+// A row that leads to a page of its own: all of it can be tapped.
+const into_ = (title, note, act, cls = "") => { const d = el("button", `item into ${cls}`); d.append(said_(title, note)); d.onclick = act; return d; };
 const fold_ = (title, note, value, kids, cls = "") => { const d = el("details", cls), s = el("summary"), x = el("div", "inside"); s.append(said_(title, note), ...(value != null ? [el("span", "", String(value))] : [])); x.append(...kids); d.append(s, x); return d; };
 const table_ = rows => { const t = el("table"); rows.forEach(r => { const x = t.insertRow(); r.forEach(v => { const c = x.insertCell(); v instanceof Node ? c.append(v) : c.textContent = v; }); }); return t; };
 function toggle_(name, on, act) { const s = el("button", "toggle"); s.setAttribute("role", "switch"); s.setAttribute("aria-label", name); s.setAttribute("aria-checked", on); s.onclick = () => act(s); return s; }
@@ -282,7 +286,8 @@ async function offSwitch() {
 // Nothing here is live any more. The corner says why, in one word and one colour, the same as on the saved page. That is all: on this Mac itself it also says how to start again.
 function gone(quick) { return !navigator.onLine ? "No internet" : quick ? "Tailscale off" : "Mac not reachable"; }          // without Tailscale the name is unknown at once, a sleeping Mac just never answers
 function lost(what, ms) {
-  if (LAST) { if (LAST.off) put($("using"), turnOn()); return; }          // no last view at all: the corner still speaks
+  if (LAST) { if (LAST.off) put($("using"), turnOn()); if (!S) return; }          // nothing saved yet: only the globe and the state
+  document.documentElement.classList.remove("wait"); if (LAST) return;          // no last view at all: the corner still speaks
   if (what === "503") return location.reload();          // it was switched off just now: the page then opens with the last view
   const no = what === "401", stopped = here || /^\d+$/.test(what); refresh.lost = true;
   if (no) pill("Not recognised", "warn"); else if (stopped) pill("Mac Watcher stopped", "bad"); else pill(gone(ms < 2500), "warn");
@@ -292,13 +297,13 @@ function lost(what, ms) {
 }
 async function refresh() {
   refresh.busy = true; const asked = performance.now();
-  try { S = await get("/api/state", 7000); } catch (e) { lost(e.message, performance.now() - asked); return; } finally { refresh.busy = false; }
+  try { const first = window.FIRST; window.FIRST = null; S = await first || await get("/api/state", 7000); } catch (e) { lost(e.message, performance.now() - asked); return; } finally { refresh.busy = false; }
   refresh.edition ??= S.edition; if (S.edition !== refresh.edition && !focus && !only && $("board").hidden && !$("why").open) return location.reload();      // Mac Watcher was updated while this page stayed open
   if (refresh.lost) { refresh.lost = false; if (!replay && !focus) { home(); } listen(); }
   if (LAST && LAST.tone) S.devices.forEach(d => d.on = false);          // what was connected then is not known now
-  const had = new Map(globe.crew.map(d => [d.name, d])); globe.crew = S.devices.map(d => Object.assign(had.get(d.name) || {}, d));
+  const had = new Map(globe.crew.map(d => [d.name, d])); globe.crew = S.devices.map((d, i) => Object.assign(had.get(d.name) || (globe.crew[i] && !globe.crew[i].name ? globe.crew[i] : {}), d));
   if (phone.matches) put($("who"), ...S.devices.map((d, i) => { const b = btn(d.name === "phone" ? "Phone" : d.name, () => { const n = i ? d.name : null; if (n !== focus || only) look(n); }, d.on ? "on" : ""); b.setAttribute("aria-pressed", !only && (i ? d.name : null) === focus); return b; }));
-  globe.home = S.home; marks(); const act = Object.fromEntries(S.active.filter(a => lets(a.bad ? "r" : "g")).map(a => [a.cc, a.bad ? -1 : .75])); if (JSON.stringify(act) !== refresh.act) { refresh.act = JSON.stringify(act); globe.tint(act); } if (!refresh.done) { refresh.done = 1; globe.lon = S.home.lon - 35; globe.lat = 12; globe.face(S.home); }
+  globe.home = S.home; marks(); const act = Object.fromEntries(S.active.filter(a => lets(a.bad ? "r" : "g")).map(a => [a.cc, a.bad ? -1 : .75])); if (JSON.stringify(act) !== refresh.act) { refresh.act = JSON.stringify(act); globe.tint(act); } if (!refresh.done) { refresh.done = 1; globe.arrive(S.home); document.documentElement.classList.remove("wait"); }
   if (focus) return; if (only) return openApp.draw(); if (stage) grow();
   const learning = S.now < S.learn_until, left = Math.ceil((S.learn_until - S.now) / 3600);
   $("status").textContent = LAST ? "The last view of your Mac" : !S.live ? "No traffic data arriving" : S.health.length ? "Watching, but not everything" : learning ? `Watching. Learning what is normal for ${left} more h` : "Watching"; $("status").className = LAST ? "dim" : S.live && !S.health.length ? "ok" : "warn";
@@ -306,10 +311,10 @@ async function refresh() {
   $("bigsub2").textContent = `${size(S.totals.i)} received, ${count(S.totals.r)} address${S.totals.r === 1 ? "" : "es"}` + (S.snitch ? `, ${count(S.totals.d)} blocked` : "");
   const top = Math.max(1, ...S.where.map(w => w.o)); put($("where"), ...S.where.filter(w => w.o + w.i + w.d > 0).slice(0, 7).map(w => bar(country(w.cc), size(w.o), w.o / top, w.d > 0 && !w.o)));
   put($("apps"), ...S.recent.map(a => { const d = tip(btn("", () => openApp(a.app), "line"), `Open ${a.app}`); d.append(el("span", "", a.app), el("span", "", size(a.o + a.i))); return d; }));
-  const old = new Map(globe.sats.map(s => [s.name, s])), want = [...new Set([...S.stopped.map(a => a.app).slice(0, slim() ? 1 : 3), ...S.amber.map(a => a.app).slice(0, slim() ? 1 : 3), ...S.recent.filter(a => a.o + a.i > 0).map(a => a.app)])].filter(passes).slice(0, phone.matches ? 2 : side.matches ? 3 : 5), keep = globe.sats.filter(s => !s.small && want.includes(s.name)).map(s => s.name);
+  const grey = globe.sats.filter(s => !s.name), old = new Map(globe.sats.map(s => [s.name, s])), want = [...new Set([...S.stopped.map(a => a.app).slice(0, slim() ? 1 : 3), ...S.amber.map(a => a.app).slice(0, slim() ? 1 : 3), ...S.recent.filter(a => a.o + a.i > 0).map(a => a.app)])].filter(passes).slice(0, phone.matches ? 2 : side.matches ? 3 : 5), keep = globe.sats.filter(s => !s.small && want.includes(s.name)).map(s => s.name);
   // Nobody is left out: every other app that is active, blocked or has an open card gets a small light.
   const all = [...S.recent, ...(S.others || [])], small = [...new Set([...S.stopped, ...S.amber, ...all.filter(a => a.o + a.i > 0)].map(a => a.app))].filter(n => !want.includes(n) && passes(n)).slice(0, 60), stay = globe.sats.filter(s => s.small && small.includes(s.name)).map(s => s.name), lead = globe.sats.lead;
-  globe.sats = [...keep, ...want.filter(n => !keep.includes(n)), ...stay, ...small.filter(n => !stay.includes(n))].map(n => { const a = all.find(r => r.app === n) || { o: 0, i: 0 }, s = old.get(n) || { name: n }; s.rate = a.o + a.i; s.hot = halted(n); s.amber = !!alertOf(n); if (s.small !== small.includes(n)) { s.small = small.includes(n); s.q = undefined; s.box = null; } return s; }); globe.sats.lead = lead;
+  globe.sats = [...keep, ...want.filter(n => !keep.includes(n)), ...stay, ...small.filter(n => !stay.includes(n))].map(n => { const a = all.find(r => r.app === n) || { o: 0, i: 0 }, s = old.get(n) || Object.assign(grey.splice(Math.max(0, grey.findIndex(g => !!g.small === small.includes(n))), 1)[0] || {}, { name: n }); s.rate = a.o + a.i; s.hot = halted(n); s.amber = !!alertOf(n); if (!!s.small !== small.includes(n)) { s.small = small.includes(n); s.q = undefined; s.box = null; } return s; }); globe.sats.lead = lead; if (globe.keep) globe.keep();
   put($("using"), ...(LAST && LAST.off && LAST.own ? [turnOn()] : []), ...S.health.map(h => el("div", "", h + ".")), ...(LAST ? [] : S.using).map(u => el("div", u.kind === "remote" ? "remote" : "", u.kind === "remote" ? `${u.detail} is connected through ${u.app}` : `${u.app} is using your ${u.kind}`)));
   if (S.alerts === false) $("using").append(el("div", "", "Alerts are off. Allow notifications for Mac Watch."));
   const o = { ...S.open, n: S.open.n + (S.flags ? 1 : 0) }; $("card").classList.toggle("bad", o.bad > 0); $("card").classList.remove("amber"); $("cardt").textContent = o.bad ? `${o.bad} urgent ${o.bad > 1 ? "findings" : "finding"}` : o.n ? `${o.n} to review` : "Nothing to review";
@@ -488,7 +493,7 @@ const views = {
   },
   async review() {
     const [F, W, N] = await Promise.all([get("/api/findings"), get("/api/away"), get("/api/flags?new=1").catch(() => null)]), top = W.map(away), n = N && N.here ? N.new.length : 0;
-    if (N && N.here) top.unshift(row_(n ? n === 1 ? "Claude did something worth a look" : `Claude did ${n} things worth a look` : "What Claude did", n ? N.new[0].what : N.week ? `${count(N.week)} flagged in 7 days` : "Nothing flagged in 7 days", [btn("Look", () => { openApp("claude"); page.from = "review"; board(true, "app"); scrollTo(0, 0); })], n ? "news" : ""));
+    if (N && N.here) top.unshift(into_(n ? n === 1 ? "Claude did something worth a look" : `Claude did ${n} things worth a look` : "What Claude did", n ? N.new[0].what : N.week ? `${count(N.week)} flagged in 7 days` : "Nothing flagged in 7 days", () => { openApp("claude"); page.from = "review"; board(true, "app"); scrollTo(0, 0); }, n ? "news" : ""));
     if (!F.length) return [...top, el("div", "empty", S && S.now < S.learn_until ? `Learning what is normal until ${new Date(S.learn_until * 1000).toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })}` : "Nothing to review")];
     const over = f => f.status === "over" ? { wifi: "Left", patch: "Fixed", backup: "Backed up", expiry: "Solved" }[f.kind] || "Works again" : { normal: "Expected", logged: "Logged", part: "Grouped" }[f.status] || "Hidden";
     const card = f => {
