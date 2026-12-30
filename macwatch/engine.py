@@ -4,7 +4,7 @@ from collections import OrderedDict
 from . import geo as G
 from .check import Check
 from .sources import public
-from .apps import Known, Procs, app_name, bundle_name, is_browser, signer, team
+from .apps import Known, Procs, app_name, bundle_name, is_browser, signer, simulated, team
 from .sources import missed
 
 LEARN = 24 * 3600        # first day: write down what is normal, raise nothing except malware
@@ -61,6 +61,7 @@ class Engine:
         self.lock = threading.RLock()
         self.cache = OrderedDict()
         self.snitch_at, self.began, self.unsure = 0, time.time(), []
+        self.read_to = self.read_before = store.get("read_to") or store.q("SELECT MAX(last) t FROM reads")[0]["t"] or 0      # Santa's log is read again from the top after a restart, but judged only once: by then nobody can say who started what
         self.check, self.held = Check(self), []
         self.last = {}
         if not self.s.get("started"):
@@ -190,10 +191,15 @@ class Engine:
                 self.unsure.remove(r)
                 if by: self.tester(r["ts"], r["path"], by)
                 else: self.read(r, sure=True)
+        done = min([self.read_to] + [r["ts"] - 1 for r in self.unsure])      # what is still undecided is looked at again
+        if done > (self.s.get("read_to") or 0): self.s.set("read_to", done)
 
     def read(self, r, sure=False):
         """From Santa: a program opened the file where a browser keeps passwords or cookies. The browser itself and macOS's own services never get here."""
         from .access import runner
+        if not sure:
+            if r["ts"] <= self.read_before: return
+            self.read_to = max(self.read_to, r["ts"])
         path, owner, kind = r["path"], r["owner"], r["kind"]; sort, who = signer(path); name = self.known.name(path); tool = bool(runner(path)) or bool(runner(path.lower())) or path.startswith(("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/"))      # cp, cat or python can be anybody's
         if sort == "apple" and not tool: return
         if tool: name = os.path.basename(path)      # Python inside Xcode is still Python
@@ -359,8 +365,22 @@ class Engine:
         t = team(path) if who == "developer" else None
         return who == "store" or bool(t and self.s.q("SELECT 1 FROM who WHERE team=? AND app<>? LIMIT 1", t, app))      # the first app of a developer you never had still gets a card
 
+    def simulator(self, ts, app):
+        """Apple's own programs in the iOS Simulator share one card. A test starts dozens of them at once."""
+        old = (self.s.q("SELECT detail FROM findings WHERE kind='simulator' AND app='iOS Simulator' AND value=''") or [None])[0]; names = set((old["detail"] or "").splitlines()) if old else set(); names.add(self.known.base(app)); n = len(names)
+        why = f"The iOS Simulator went online. {n} of Apple's own programs in it {'have' if n > 1 else 'has'} used the internet so far"; detail = "\n".join(sorted(names, key=str.lower))
+        self.finding(ts, "simulator", "look", "iOS Simulator", "", "", why, detail=detail); self.s.x("UPDATE findings SET why=?, detail=? WHERE kind='simulator' AND app='iOS Simulator' AND value=''", why, detail)
+
+    def gather(self):
+        """Once: separate cards of simulator programs from before this rule go into that one card."""
+        if self.s.get("gathered"): return
+        for f in self.s.q("SELECT f.id, f.ts, f.app, a.path FROM findings f JOIN apps a USING(app) WHERE f.status='open' AND f.kind IN ('new-app','first-company','first-country') ORDER BY f.id"):
+            if simulated(f["path"] or ""): self.simulator(f["ts"], f["app"]); self.s.x("UPDATE findings SET status='part' WHERE id=? AND status='open'", f["id"])
+        self.s.set("gathered", int(self.now()))
+
     def hush(self):
         """Once: cards from before this rule move to the activity log, where their text already is."""
+        self.gather()
         if self.s.get("hushed"): return
         for f in self.s.q("SELECT f.id, f.kind, f.app, a.path FROM findings f LEFT JOIN apps a USING(app) WHERE f.status='open' AND f.kind IN ('new-app','first-company','first-country')"):
             if self.routine(f["kind"], f["app"], f["path"] or ""): self.s.x("UPDATE findings SET status='logged' WHERE id=? AND status='open'", f["id"])
@@ -428,7 +448,8 @@ class Engine:
             if old != path and not os.path.exists(old or "") and os.path.exists(path): self.s.x("UPDATE apps SET path=? WHERE app=?", path, app)
         if new_app and not learning:
             why = f"{app} went online for the first time. {signer(path)[1]}" + (f" It is not the {self.known.base(app)} you already have: that one is somewhere else or comes from another developer." if self.known.base(app) != app else "")
-            if self.routine("new-app", app, path): self.s.event("new-app", f"{app} went online for the first time", ts)
+            if simulated(path): self.simulator(ts, app)
+            elif self.routine("new-app", app, path): self.s.event("new-app", f"{app} went online for the first time", ts)
             else: self.finding(ts, "new-app", "look", app, "", rem["remote"], why)
         born = ts if new_app else self.s.q("SELECT first FROM apps WHERE app=?", app)[0]["first"]
         settled = not learning and ts - born > APP_SETTLE
@@ -446,7 +467,7 @@ class Engine:
                 where = f" in {rem['city'] or rem['cc']}" if rem["cc"] and not rem["near"] else ""
                 why = (f"{app} contacted {value}{where} for the first time" if kind == "company"
                        else f"{app} contacted a new country: {value} ({rem['org'] or rem['remote']})")
-                if self.routine("first-" + kind, app, path): self.s.event("first-" + kind, why, ts)
+                if self.routine("first-" + kind, app, path) or simulated(path): self.s.event("first-" + kind, why, ts)
                 else: self.finding(ts, "first-" + kind, "look", app, value, rem["remote"], why)
             elif kind == "company":
                 self.s.event("learn", f"{app} uses {value}", ts)

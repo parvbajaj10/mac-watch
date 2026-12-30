@@ -1,7 +1,7 @@
 import struct, socket, time, types
 import csv, datetime, gzip, ipaddress, itertools, json, os, random, sqlite3, sys, tempfile, threading, unittest, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, agents as AG, ports as PO, flags as FL, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
+from macwatch import updates as U, watch as WA, addons as X, check as C, wifi as WF, phone as Q, live as LV, lookups as K, tree as TR, breaches as BR, reach as RE, agents as AG, ports as PO, lastview as LW, flags as FL, apps as D_, away as W, devices as D, guard as GU, access as A, geo as G, sources as S, server as V, seek as SK
 from macwatch.apps import Known, about, app_name, real_path, signer, team
 from macwatch.engine import Engine, LEARN, regular
 from macwatch.feeds import Feeds, parse, parse_hosts
@@ -1688,6 +1688,12 @@ class TestBrowser(unittest.TestCase):
     def read(self, ppid, path=None, kind="keychain", owner="Keychain"): self.e.read(dict(ts=self.c[0], ppid=ppid, path=path or self.P, owner=owner, kind=kind))
     def tool(self, app, path=None): self.e.tool(dict(app=app, tool=path or self.P), dict(remote="r"), self.c[0])
     def cards(self): return [(f["kind"], f["level"]) for f in self.e.s.q("SELECT kind, level FROM findings WHERE status='open' ORDER BY id")]
+    def test_a_restart_judges_nothing_twice(self):
+        e = self.e; s = e.s; r = lambda ts: dict(ts=ts, path=self.P, owner="Keychain", kind="keychain", ppid=0); e.starter = lambda pid: "claude"; e.read(r(self.T)); e.settle(); self.assertEqual(self.cards(), [("tester", "look")])
+        def again():
+            x = Engine(s, GEO, feeds(), now=lambda: self.c[0]); x.starter = lambda pid: ""; return x
+        self.c[0] += 3600; e = again(); e.read(r(self.T)); self.c[0] += 60; e.settle(); self.assertEqual(self.cards(), [("tester", "look")])      # the log from before, read again
+        e.read(r(self.T + 3650)); e.settle(); self.assertEqual(len(e.unsure), 1); e = again(); e.read(r(self.T)); e.read(r(self.T + 3650)); self.assertEqual(len(e.unsure), 1); self.c[0] += 60; e.settle(); self.assertIn(("secrets", "danger"), self.cards())      # undecided at the restart is not forgotten
     def test_started_by_claude(self):
         self.read(50); self.tool("claude"); self.assertEqual(self.cards(), [("tester", "look")]); f = self.e.s.q("SELECT * FROM findings")[0]; self.assertIn("started by claude", f["why"]); self.assertIn("urgent", V.todo(f)[2]); self.assertFalse(any(n["urgent"] for n in self.e.notices()))
     def test_expected_covers_the_next_version(self):
@@ -3702,6 +3708,105 @@ class Recorder(unittest.TestCase):
         self.assertEqual(self.g.look_back(self.T + 20, lambda a, b: [(self.T + 11, [r, r, dict(r, path="/x/Slack.app/x"), dict(incoming=True, path="/x")])]), 1); self.assertEqual(self.e.s.q("SELECT o, how FROM agent_net"), [dict(o=14, how="probably")])
 
 
+class LastViews(unittest.TestCase):
+    """The still picture in iCloud: what is in it, what never is, and what happens when saving or uploading fails."""
+    def make(self, d, sent=True):
+        now = int(time.time()); e, c = engine(now); self.up = [sent]; self.mono = [1000.0]; os.makedirs(d, exist_ok=True)
+        e.home = dict(lat=51.5074, lon=-0.1278, label="London", approx=False, fixed=True); e.devices = D.Devices(e, lambda: None); return e, c, LW.LastView(e, folder=d, sent=lambda p: self.up[0], clock=lambda: self.mono[0])
+    def opened(self, d, path):
+        """What the page finds inside, unpacked the way Safari does it."""
+        import base64, gzip
+        with open(path, encoding="ascii") as f: u = f.read()
+        self.assertTrue(u.startswith("data:text/html;base64,")); page = base64.b64decode(u.split(",", 1)[1]).decode(); self.assertIn("default-src 'none'", page); self.assertNotIn("/app.webmanifest", page); self.assertNotIn('src="/', page)
+        return page, json.loads(gzip.decompress(base64.b64decode(page.split('id="packed">')[1].split("<")[0])))
+    def test_off_until_switched_on_and_gone_after(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, c, L = self.make(d); L.tick(); self.assertEqual(os.listdir(d), []); self.assertFalse(L.view()["on"]); self.assertEqual(L.late(), "")
+            self.assertEqual(L.switch(True), dict(ok=True)); self.assertEqual(os.listdir(os.path.join(d, "Mac Watcher")), ["Last view.txt"]); self.opened(d, L.path); self.assertTrue(L.view()["on"])
+            self.assertEqual(L.switch(False), dict(ok=True)); self.assertEqual(os.listdir(d), []); self.assertIsNone(L.view()["saved"])
+            keep = os.path.join(d, "Mac Watcher"); L.switch(True); open(os.path.join(keep, "mine.txt"), "w").close(); L.switch(False); self.assertEqual(os.listdir(keep), ["mine.txt"])      # never more than its own file
+        self.assertIn("error", LW.LastView(e, folder="/nowhere/at/all").switch(True)); self.assertIsNot(e.s.get("lastview"), True)
+    def test_nothing_private_in_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, c, L = self.make(d); now = c[0]; e.s.x("INSERT INTO findings(ts,last,kind,level,app,value,why,status) VALUES(?,?,'malware','danger','a','v','Converter tried bad-site.example','open')", now, now)
+            flag = dict(what="Opened a key: ~/.ssh/id_rsa", kind="secret", last=now, session="s", step="x"); asked = []
+            e.agents = type("G", (), dict(fresh=lambda s: [flag] * 2, short=lambda s: dict(new=[flag] * 2, week=2, here=True), reached=lambda s, n: [], blamed=lambda s, ids: {i: dict(id="s", title="Shop", sure=True, what="cat ~/.ssh/id_rsa") for i in ids}, view=lambda s, days: self.fail("the commands stay here")))()
+            e.live = type("V", (), dict(view=lambda s, n, after=None, look=True: asked.append(look) or dict(device=n, new=[1], seq=4)))(); e.devices.view = lambda: [dict(name="Mac", on=True), dict(name="My phone", on=True)]
+            self.assertTrue(L.save()); page, P = self.opened(d, L.path); A = P["api"]; text = json.dumps(A) + json.dumps(P["live"]) + json.dumps(P["replay"]); self.assertEqual((A["/api/state"]["home"]["lat"], A["/api/state"]["home"]["lon"]), (51.5, -0.1))
+            for w in ("id_rsa", "ssh/", "Opened a key", "51.5074", "0.1278"): self.assertNotIn(w, text, w)
+            self.assertIn("bad-site.example", text); self.assertEqual(len(A["/api/flags?new=1"]["new"]), 2); self.assertEqual(A["/api/findings"][0]["agent"]["title"], "Shop"); self.assertEqual(asked, [False]); self.assertEqual(A["/api/device?name=My%20phone"]["new"], [])      # saving never starts to watch a phone
+            self.assertFalse([k for k in A if "reach" in k or "lists" in k or "lastview" in k or "days=7" in k])
+            e.home = {}; L.why = ""; L.save(); self.assertIn(L.why, ("", "page"))
+    def test_no_key_from_the_set_up_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".env"), "w") as f: f.write("# note\nNEXTDNS_PROFILE=ab12cd\nTELEGRAM_BOT_TOKEN='123456:SECRET'\nEMPTY=\nSHORT=abc\n")
+            with open(os.path.join(d, "key"), "w") as f: f.write("k" * 40 + "\n")
+            self.assertEqual(LW.private(d, d), ["k" * 40, "123456:SECRET", "ab12cd"]); self.assertEqual(LW.private("/nowhere", "/nowhere"), [])
+            p = os.path.join(d, "x")
+            with open(p, "w") as f: f.write(LW.pack(dict(at=1, api={"/api/state": dict(site="AB12cd.dns.example", key="k" * 40, ok="abc")}, live=[], replay={}), hide=LW.private(d, d)))
+            self.assertEqual(self.opened(d, p)[1]["api"]["/api/state"], dict(site="hidden.dns.example", key="hidden", ok="abc"))
+    def test_streaks_replay_and_strange_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, c, L = self.make(d); t = c[0] - 900; app = "A </script><b>&'\u0939 1"
+            e.s.x("INSERT INTO remotes(remote, ip, cc, lat, lon, near) VALUES('r','9.9.9.9','US',40.7123,-74.0123,0)"); e.s.x("INSERT INTO apps(app,path,first) VALUES(?,'/x',1)", app); e.s.x("INSERT INTO flows VALUES(?,?,'r',443,'tcp',123456,0,1,0)", t, app)
+            L.save(); page, P = self.opened(d, L.path); self.assertEqual((P["replay"]["app"], P["replay"]["lat"], P["replay"]["out"]), ([app], [40.7], [120000])); self.assertEqual(len(P["live"]), 1); self.assertEqual(page.count("</script>"), 2)      # a name from outside cannot end the script
+            self.assertIn("/api/app?name=" + urllib.parse.quote(app, safe="!~*'()"), P["api"])
+            for i in range(130): e.publish(dict(type="flows", t=i, items=[dict(app="x")] * 60))
+            e.publish(dict(type="finding", why="x")); L.save(); P = self.opened(d, L.path)[1]; self.assertEqual((len(P["live"]), P["live"][-1][0], len(P["live"][0][1]["items"])), (100, 129, 40))
+    def test_a_changed_page_is_told_not_broken(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, c, L = self.make(d); old = LW.WEB; self.addCleanup(lambda: setattr(LW, "WEB", old)); self.assertEqual(LW.BOOT.count("<script>"), 1); real = LW.pack; self.addCleanup(lambda: setattr(LW, "pack", real))
+            def no(*a, **k): raise ValueError("x")
+            LW.pack = no; self.assertIn("error", L.switch(True)); self.assertEqual(L.why, "page"); LW.pack = real; self.assertEqual(L.switch(True), dict(ok=True)); LW.pack = no; self.mono[0] += LW.LATE + 1; L.save(); self.assertIn("can no longer be made", L.late())
+            was = os.path.join(d, "Mac Watcher", "Last view.pdf"); open(was, "w").close(); LW.pack = real; L.save(); self.assertFalse(os.path.exists(was))      # the still picture from before is taken away
+    def test_every_ten_minutes_and_after_waking(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, c, L = self.make(d); L.switch(True); saves = []; real = L.save; L.save = lambda: saves.append(1) or real()
+            def go(s, awake=True): c[0] += s; self.mono[0] += s if awake else 0; L.tick()
+            go(15); self.assertEqual(saves, []); go(600); self.assertEqual(len(saves), 1); go(15); self.assertEqual(len(saves), 1); go(8 * 3600, awake=False); self.assertEqual(len(saves), 2); go(15); self.assertEqual(len(saves), 2)
+            go(60); self.assertEqual(e.s.get("lastview_sent"), c[0])      # iCloud was asked, and has it
+    def test_trouble_is_told_once_it_matters(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, c, L = self.make(d, sent=False); L.switch(True); e.s.x("INSERT INTO remotes(remote, ip, near) VALUES('r','9.9.9.9',0)")
+            def hours(n):
+                for _ in range(n * 60): c[0] += 60; self.mono[0] += 60; L.tick()
+                e.s.x("INSERT INTO flows VALUES(?,'a','r',443,'tcp',1,1,1,0)", c[0] - 60)
+            hours(2); self.assertEqual(L.late(), ""); c[0] += 86400; self.assertEqual(L.late(), ""); hours(2); self.assertIn("iCloud has not taken", L.late()); e.s.x("DELETE FROM flows"); self.assertEqual(L.late(), "")      # asleep or offline is no fault
+            self.up[0] = True; hours(1); self.assertEqual(L.late(), ""); self.up[0] = None; hours(5); self.assertEqual(L.late(), "")      # macOS does not say: no false alarm
+            def no(*a, **k): raise PermissionError()
+            was, LW.write = LW.write, no
+            try: hours(5); self.assertIn("no longer be saved", L.late()); self.assertIn("error", L.switch(True)); self.assertFalse(L.on())
+            finally: LW.write = was
+    def test_always_the_same_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x"); LW.write(p, b"a" * 900); one = os.stat(p); LW.write(p, b"bb"); two = os.stat(p); self.assertEqual((one.st_ino, two.st_size, two.st_mode & 0o777), (two.st_ino, 2, 0o644))
+
+
+class Simulators(unittest.TestCase):
+    """Apple's own programs in the iOS Simulator: one card. Everything that only looks like them: its own."""
+    REAL = "iOSSimulator.RuntimeRoot/usr/libexec/"
+    def setUp(self):
+        self.e, self.c = engine(1_800_000_000); self.e.s.set("learn_until", 0); old = EN.simulated; self.addCleanup(lambda: setattr(EN, "simulated", old)); EN.simulated = lambda p: p.startswith(self.REAL) and not p.endswith("fake")
+    def net(self, name, path=None, ip="1.1.1.1", **k): p = path or self.REAL + name; self.e.sample([row(self.e.known.name(p), ip, path=p, **k)], self.c[0])
+    def cards(self, status="open"): return self.e.s.q("SELECT * FROM findings WHERE status=? ORDER BY id", status)
+    def test_one_card_that_counts(self):
+        for n in ("trustd", "apsd", "gamed", "trustd"): self.net(n)
+        f = self.cards(); self.assertEqual([(x["kind"], x["app"], x["level"]) for x in f], [("simulator", "iOS Simulator", "look")]); self.assertIn("3 of Apple's own programs", f[0]["why"]); self.assertEqual(len(f[0]["detail"].splitlines()), 3); self.assertNotIn("(iOS Simulator)", f[0]["detail"])
+        self.assertIn("Xcode", V.todo(f[0])[0]); self.assertEqual(len(self.e.notices()), 1); self.net("swcd"); self.c[0] += 5 * 3600; self.assertEqual(self.e.notices(), [])      # it grows without calling again
+        self.e.answer(f[0]["id"], "normal"); self.net("akd"); self.assertEqual(self.cards(), []); self.assertIn("5 of", self.cards("normal")[0]["why"])
+    def test_look_alikes_and_malware_stay_apart(self):
+        self.net("trustd"); self.net("fake"); self.net("x", path="/Users/me/RuntimeRoot/usr/libexec/trustd"); self.assertEqual(sorted(x["kind"] for x in self.cards()), ["new-app", "new-app", "simulator"])
+        self.e.feeds.match = lambda ip, host="": dict(sure=True, what="Bad site", list="L", entry="6.6.6.6") if ip == "6.6.6.6" else None; self.net("trustd", ip="6.6.6.6"); self.assertEqual([(x["kind"], x["level"]) for x in self.cards() if x["level"] == "danger"], [("malware", "danger")])
+    def test_what_counts_as_apples(self):
+        from macwatch.apps import simulated as S
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(d + "/usr/libexec"); open(d + "/usr/libexec/trustd", "w").close(); sim = "/Library/Developer/CoreSimulator/Volumes/iOS_1/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 1.simruntime/Contents/Resources/RuntimeRoot/usr/libexec/trustd"
+            for p, want in ((self.REAL + "trustd", True), (self.REAL + "other", False), (self.REAL + "../../usr/libexec/trustd", False), ("iOSSimulator.Other/usr/libexec/trustd", False), (sim, True), (sim.replace("/usr/", "/../usr/"), False), ("/Users/me" + sim, False), ("/Library/Developer/CoreSimulator/Devices/1/data/Containers/Bundle/Application/2/Mine.app/Mine", False), ("", False)): self.assertEqual(S(p, [d]), want, p)
+    def test_cards_from_before_are_gathered_once(self):
+        now = EN.simulated; EN.simulated = lambda p: False; [self.net(n) for n in ("trustd", "apsd", "gamed")]; self.net("Mine", path="/Applications/Mine.app/Contents/MacOS/Mine"); self.assertEqual(len(self.cards()), 4); self.e.answer(self.cards()[0]["id"], "normal"); EN.simulated = now
+        self.e.hush(); self.assertEqual([x["kind"] for x in self.cards()], ["new-app", "simulator"]); self.assertEqual((len(self.cards("part")), len(self.cards("normal"))), (2, 1)); self.assertIn("2 of", self.cards()[1]["why"]); self.e.hush(); self.assertEqual(len(self.cards()), 2)      # what you answered stays as you answered it
+
+
 class OpenPorts(unittest.TestCase):
     """Who listens, who can reach it, who is connected, and what may be stopped."""
     NET = """Active Internet connections (including servers)
@@ -3840,6 +3945,14 @@ class Door(unittest.TestCase):
         self.assertEqual(self.ask("/api/device?name=phone"), 200); self.assertEqual(self.ask("/api/device?name=Mac"), 404); self.assertEqual(self.ask("/api/device?name=phone", dict(x="y" * 9000), **good), 200)
         self.assertIn(self.ask("/api/device?name=phone", dict(x=1), X_Mac_Watch="1", Origin="https://evil.example"), (403, 413)); self.assertEqual(self.ask("/api/device?name=other", dict(x=1), **good), 400); self.assertEqual(self.ask("/api/home", dict(x="y" * 9000), **good), 413)
 
+    def test_last_view_switch(self):
+        with tempfile.TemporaryDirectory() as d:
+            j = dict(X_Mac_Watch="1", Origin="http://127.0.0.1:18787"); self.e.lastview = LW.LastView(self.e, folder=d, sent=lambda p: True)
+            try:
+                self.assertEqual([self.ask("/api/lastview"), self.ask("/api/lastview", Cookie="")], [200, 401]); self.assertEqual([self.ask("/api/lastview", b, **j) for b in (dict(on="yes"), {}, [], dict(on=1))], [400] * 4)
+                self.assertEqual([self.ask("/api/lastview", dict(on=True)), self.ask("/api/lastview", dict(on=True), Cookie="", **j), self.ask("/api/lastview", dict(on=True), **dict(j, Origin="https://evil.example"))], [403, 401, 403]); self.assertEqual(os.listdir(d), [])
+                self.assertEqual(self.ask("/api/lastview", dict(on=True), **j), 200); self.assertEqual(os.listdir(d), ["Mac Watcher"]); self.assertEqual(self.ask("/api/lastview", dict(on=False), **j), 200); self.assertEqual(os.listdir(d), [])
+            finally: self.e.lastview = None
     def test_ports_only_from_this_macs_page(self):
         j = dict(X_Mac_Watch="1", Origin="http://127.0.0.1:18787"); self.assertEqual(self.ask("/api/ports"), 200); self.assertEqual(self.ask("/api/ports", Cookie=""), 401); b = dict(pid=1, port=22, since=0)
         self.assertEqual([self.ask("/api/port", b, **j), self.ask("/api/port", dict(pid="1", port=22), **j), self.ask("/api/port", [], **j), self.ask("/api/port", b), self.ask("/api/port", b, **dict(j, Origin="https://evil.example")), self.ask("/api/port", b, Cookie="", **j)], [200, 400, 400, 403, 403, 401])

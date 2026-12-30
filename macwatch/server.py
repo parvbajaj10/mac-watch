@@ -64,6 +64,8 @@ def todo(f):
         return ["Connect an external disk and choose it in System Settings, General, Time Machine.", "A disk about twice the size of what you want to keep is enough.", "Do you back up another way? Then mark it as expected and it stays quiet."]
     if f["kind"] == "upload":
         return [f"Did you just send, back up or sync something with {app}? Then mark it as expected.", f"Not you? Quit {app}, and look under Apps where the data went.", deny(app, "the app until you know", "If you cannot explain it, deny the app in Little Snitch until you know.")]
+    if f["kind"] == "simulator":
+        return ["Did you, Xcode or Claude start a simulator? Then mark it as expected, and new programs in it stay quiet.", "Not you? Quit Simulator, and look in Review for what else ran at that time. A malware site is still reported, also from a simulator."]
     if f["kind"] == "tester":
         return ["Is Claude or a script of yours testing a web page? Then this is normal. Mark it as expected and it stays quiet.", "Nobody is testing anything? Look at what runs in Claude and in your Terminal.", "If it opens the saved passwords or cookies of one of your browsers, that is still an urgent alert."]
     if f["kind"] == "seek":
@@ -159,6 +161,7 @@ def health(e, now):
     if getattr(e, "live", None) and e.live.blocked: out.append("Tailscale's record of your iPhone's and iPad's traffic cannot be read, so they are only seen by cable or on this Wi-Fi. An update of Tailscale or of Mac Watcher may help")
     if getattr(e, "seek", None) and e.seek.deaf(): out.append("macOS has noted no site lookups for hours, so a program that tries many made-up sites goes unseen")
     if getattr(e, "agents", None) and e.agents.deaf(): out.append("Claude Code is in use, but its record can no longer be read, so what it does goes unseen. An update of Mac Watcher may help")
+    if getattr(e, "lastview", None) and e.lastview.late(): out.append(e.lastview.late())
     if dead: out.append(f"Malware list no longer updated by its maker: {', '.join(dead)}")
     return out
 
@@ -325,6 +328,7 @@ def api(e, path, qs):
         if d not in names(e): return None
         after = (qs.get("after") or [""])[0]
         return dict(e.live.view(d, int(after) if after.isdigit() else None), report=phone.view(e, d) if qs.get("report") else None, now=int(time.time()), dns=e.lookups.view(d, bool(qs.get("report"))) if getattr(e, "lookups", None) else None)
+    if path == "/api/lastview": return e.lastview.view() if getattr(e, "lastview", None) else None
     if path == "/api/reach": return e.reach.view() if getattr(e, "reach", None) else dict(ready=False, on=False, waiting=False, why="", last=None)
     if path == "/api/tree":
         n = (qs.get("days") or ["0"])[0]; return tree.view(e, (qs.get("app") or [None])[0], min(int(n), 90) if n.isdigit() else 0)
@@ -567,6 +571,7 @@ def serve(e, hub, port, key=None, who=caller):
                 if self.path == "/api/reach":
                     do = {"connect": e.reach.connect, "test": e.reach.test, "off": e.reach.off}.get(b["do"]) if getattr(e, "reach", None) else None
                     return self.send(200, do()) if do else self.send(400, {"error": "bad request"})
+                if self.path == "/api/lastview" and type(b.get("on")) is bool and getattr(e, "lastview", None): return self.send(200, e.lastview.switch(b["on"]))
                 if self.path == "/api/act":      # these open or quit something on this Mac, so only its own page may ask
                     got = tree.act(e, str(b["what"]), str(b.get("app", ""))) if self.headers.get("Host") in allowed else None
                     return self.send(200, got) if got else self.send(400, {"error": "bad request"})

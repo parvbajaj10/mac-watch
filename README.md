@@ -17,7 +17,7 @@
 - **Security holes:** out of date apps and packages, with buttons to update them.
 - **Data breaches:** at sites your apps contacted.
 - **What Claude Code did:** [only what deserves a look](docs/guide.md#what-claude-code-did), with the exact command: secrets it opened, what it deleted, what left your Mac.
-- **Your iPhone and iPad:** the same page on both, and their own traffic too.
+- **Your iPhone and iPad:** the same page on both, and their own traffic too. While your Mac sleeps, they can open [the last view](docs/guide.md#last-view-while-the-mac-sleeps).
 
 Every finding says what to do. Most of what is normal stays out of your way: only urgent things alert at once.
 
@@ -70,6 +70,7 @@ Your traffic history never does. Mac Watcher downloads public lists: locations, 
 - **OSV-Scanner:** names and versions of your public packages go to osv.dev and pypi.org.
 - **Ask Claude:** the text shown to you first, through your own Claude account.
 - **Telegram:** the number of urgent findings, never which app or site.
+- **Last view:** this page with its last data, in your own iCloud Drive.
 - **NextDNS:** the sites your iPhone and iPad look up go through NextDNS, as with any DNS service.
 
 ## What it cannot do

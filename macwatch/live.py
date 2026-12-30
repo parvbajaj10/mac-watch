@@ -502,8 +502,10 @@ class Live:
         for app, site, hit in bad: e.alert("malware-phone", "danger", app, f"{device}|{site}", f"{'Your ' + device if app == UNSURE or app.endswith(PROBABLY) else app + ' on your ' + device} contacted {site}: {hit['what'].lower()}, listed by {hit['list']}")
         with self.lock: self.seq += 1; self.new.append((self.seq, now, device, items))
 
-    def view(self, device, after=None):
-        self.look(device); s, e = self.e.s, self.e; day = int(datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    def view(self, device, after=None, look=True):
+        """look: somebody has the page open, so the recording runs."""
+        if look: self.look(device)
+        s, e = self.e.s, self.e; day = int(datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
         with self.lock: fresh = [x for x in self.new if x[2] == device]; seq = self.seq
         rows = s.q("SELECT p.*, r.cc, r.city, r.lat, r.lon, r.org, r.near FROM phone_flow p LEFT JOIN remotes r USING(remote) WHERE p.device=? AND p.day=? ORDER BY p.o+p.i DESC", device, day)
         old = s.q("SELECT p.app, p.host, p.o, p.i, p.last, p.remote, r.cc, r.city, r.lat, r.lon, r.org, r.near FROM phone_flow p JOIN remotes r USING(remote) WHERE p.device=? AND p.last>? AND p.remote<>'' ORDER BY p.last DESC LIMIT 600", device, day - 7 * 86400)

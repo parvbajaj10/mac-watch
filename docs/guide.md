@@ -2,7 +2,7 @@
 
 How each part works, and how to set up the optional ones. For a first look, start with the [README](../README.md).
 
-[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
+[Keys and commands](#keys-and-commands) · [What you see](#what-you-see) · [One app, and the tree](#one-app-and-the-tree) · [First contact](#first-contact) · [Alerts](#alerts) · [Urgent alerts on your iPhone](#urgent-alerts-on-your-iphone) · [Malware lists](#malware-lists) · [Blocking](#blocking) · [Extra checks](#extra-checks) · [New doors, extensions and Wi-Fi](#new-doors-extensions-and-wi-fi) · [Open ports](#open-ports) · [Who opens saved passwords and cookies](#who-opens-saved-passwords-and-cookies) · [What Claude Code did](#what-claude-code-did) · [Data breaches at sites you use](#data-breaches-at-sites-you-use) · [Updates and security holes](#updates-and-security-holes) · [History](#history) · [Explain](#explain) · [On your iPhone and iPad](#on-your-iphone-and-ipad) · [Last view while the Mac sleeps](#last-view-while-the-mac-sleeps) · [Site log for iPhone and iPad](#site-log-for-iphone-and-ipad) · [How places are worked out](#how-places-are-worked-out) · [Who can open the page](#who-can-open-the-page) · [It checks itself](#it-checks-itself) · [Little Snitch detail](#little-snitch-detail) · [KnockKnock and Santa](#knockknock-and-santa) · [The .env file](#the-env-file) · [Upkeep](#upkeep)
 
 ## Keys and commands
 
@@ -22,6 +22,7 @@ Keys: `f` full screen, `r` replay the day, `t` tree or globe, `b` board. Drag to
 - Orbiting lights are your busiest apps. Your devices ride the outer shell.
 - A beam from an app to home is traffic served from near you. Its exact server location is not known, so no landing point is invented.
 - An app with an open alert has an amber light, with everything between it and your Mac. Out in the world only the streaks to the site the alert is about are amber, and that place keeps an amber dot. The tree shows the same. It ends when you have dealt with the card.
+- Where a signal lands, the shield around the globe lights up in its colour. A blocked try is always shown in red. If the site answers from near you or has no known place, the shield lights up around home.
 - A country turns red if a blocked or malware address there was contacted in the last 30 minutes.
 
 ## One app, and the tree
@@ -40,6 +41,7 @@ Browsers and developer tools are skipped, because they contact whatever you ask 
 Known malware, remote connections and unsigned programs that set themselves to start by themselves notify you at once. Everything else is bundled, at most every 4 hours.
 Each finding on the board says what to do. "Expected" keeps it quiet from now on. "Hide" puts it away until it happens again.
 Background services that come with one app share one card. If you have had that developer on this Mac for over a week, they only get a line in the log, unless the service is started in an unusual way. Unsigned ones always get an urgent card of their own.
+Apple's own programs inside the iOS Simulator share one card, because a test starts dozens of them at once. Your own apps in a simulator, and any malware site, still get their own.
 An alert counts as delivered only when the companion app has received it.
 
 ## Urgent alerts on your iPhone
@@ -164,6 +166,21 @@ Each of your Tailscale devices is a light on the outer ring. Grey and still mean
 - It records only while that view is open, and stops 30 seconds after.
 - Optional: Details can add the last 7 days from Apple's App Privacy Report, a file you export by hand.
 - Optional: a site log that works day and night, away from home too, without a cable. See [Site log](#site-log-for-iphone-and-ipad).
+
+## Last view while the Mac sleeps
+
+When the lid is closed, the live page cannot open. Switch this on under Settings, and Mac Watcher saves this same page with its last data to your own iCloud Drive, every ten minutes while the Mac is awake and at once after it wakes up. It is one file of about half a megabyte, always the same: `Mac Watcher/Last view.txt` in the Shortcuts folder.
+
+On your iPhone or iPad, once:
+
+1. In Shortcuts, make a new shortcut and add Get File from Folder. Choose the Shortcuts folder and type the path `Mac Watcher/Last view.txt`.
+2. Below it add Get Text from Input, then Open URLs.
+3. Name it, and add it to the Home Screen. Allow it to open web content when iOS asks.
+
+- Safari shows the globe with the last minutes of traffic, the replay of the day, Review, Apps, History, Access and Updates. The corner says when it was saved. Nothing can be changed there. The shortcut does not work on a Mac.
+- Left out: flagged commands, settings, and every value in `.env`. Home is rounded to about 10 km. The page itself is not allowed to connect to anything.
+- Apple holds the keys to iCloud Drive files, unless you turned on Advanced Data Protection.
+- If iCloud has not taken a new one for three hours while the Mac was awake and online, the page tells you. Switching it off deletes the file.
 
 ## Site log for iPhone and iPad
 

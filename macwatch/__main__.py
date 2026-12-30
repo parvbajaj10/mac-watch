@@ -20,6 +20,7 @@ from .breaches import Breaches
 from .reach import Reach
 from .agents import Agents
 from .ports import Ports
+from .lastview import LastView
 from .seek import Seek
 
 
@@ -51,7 +52,7 @@ def main():
     store, feeds, hub = Store(), Feeds(), Hub()
     feeds.refresh(fetch=False)
     e = Engine(store, Geo(), feeds, hub.publish, live=a.command == "run")      # an import must not end what the running copy is recording
-    e.access = Access(e); e.guard = Guard(e); e.away = Away(e); e.devices = Devices(e); e.live = Live(e); e.lookups = Lookups(e); e.breaches = Breaches(e); e.reach = Reach(e); e.seek = Seek(e); e.agents = Agents(e); e.ports = Ports(e); e.wifi = Wifi(e); e.knock = addons.Knock(e); e.updates = Updates(e); e.extra = Watch(e)
+    e.access = Access(e); e.guard = Guard(e); e.away = Away(e); e.devices = Devices(e); e.live = Live(e); e.lookups = Lookups(e); e.breaches = Breaches(e); e.reach = Reach(e); e.seek = Seek(e); e.agents = Agents(e); e.ports = Ports(e); e.lastview = LastView(e); e.wifi = Wifi(e); e.knock = addons.Knock(e); e.updates = Updates(e); e.extra = Watch(e)
     if store.mended is not None:
         e.alert("repair", "look", "Mac Watcher", str(int(time.time())), "Mac Watcher's own records were damaged and are repaired. " + (f"They come from the copy of {store.mended}, so what came after that is missing" if store.mended else "There was no copy yet, so the history starts again today"))
     if a.command == "import":
@@ -70,7 +71,7 @@ def main():
                 print("upkeep:", x, file=sys.stderr, flush=True)
                 if damaged(x) and os.path.exists(AGENT): os._exit(1)      # macOS starts it again at once, and the start repairs it
             if stop.wait(1800): return
-    jobs = dict(upkeep=upkeep, access=lambda: e.access.run(stop), knock=lambda: e.knock.run(stop), updates=lambda: e.updates.run(stop), lookups=lambda: e.lookups.run(stop), breaches=lambda: e.breaches.run(stop), reach=lambda: e.reach.run(stop), seek=lambda: e.seek.run(stop), agents=lambda: e.agents.run(stop), places=lambda: e.extra.run(stop), santa=lambda: addons.programs(e.program, stop, on_read=e.read, then=e.settle, heard=e.check.santa), nettop=lambda: sources.nettop(e.nettop_sample, stop),
+    jobs = dict(upkeep=upkeep, access=lambda: e.access.run(stop), knock=lambda: e.knock.run(stop), updates=lambda: e.updates.run(stop), lookups=lambda: e.lookups.run(stop), breaches=lambda: e.breaches.run(stop), reach=lambda: e.reach.run(stop), seek=lambda: e.seek.run(stop), lastview=lambda: e.lastview.run(stop), agents=lambda: e.agents.run(stop), places=lambda: e.extra.run(stop), santa=lambda: addons.programs(e.program, stop, on_read=e.read, then=e.settle, heard=e.check.santa), nettop=lambda: sources.nettop(e.nettop_sample, stop),
                 sensors=lambda: sources.sensors(e.sensor, stop), micro=lambda: sources.micro_snitch(e.device, stop), snitch=snitch,
                 location=lambda: sources.location(e.follow, stop, os.path.join(DATA, "location.json")), check=lambda: e.check.run(stop))
     for name, job in jobs.items():

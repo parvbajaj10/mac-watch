@@ -152,6 +152,16 @@ def home_of(path):
     return re.sub(r"\d+(\.\d+)+(_\d+)?|(?<=/)[0-9a-f]{10,64}(?=/)", "*", m[1] if m else path)
 
 
+SIMS = "/Library/Developer/CoreSimulator/"          # only an administrator can write here, and Apple's runtimes in it are read-only
+def simulated(path, roots=None):
+    """One of Apple's own programs inside the iOS Simulator. Little Snitch shortens their path, so the file must really exist in a runtime. Your own apps in a simulator are no part of it."""
+    if ".." in path: return False
+    if path.startswith(SIMS): return ".simruntime/" in path and "/RuntimeRoot/" in path
+    if not path.startswith("iOSSimulator.RuntimeRoot/"): return False
+    if roots is None: roots = glob.glob(SIMS + "Volumes/*" + SIMS + "Profiles/Runtimes/*.simruntime/Contents/Resources/RuntimeRoot") + glob.glob(SIMS + "Profiles/Runtimes/*.simruntime/Contents/Resources/RuntimeRoot")
+    return any(os.path.isfile(os.path.join(r, path.split("/", 1)[1])) for r in roots)
+
+
 def place(path):
     """The folder in words, to tell apart two programs with one name."""
     h = os.path.expanduser("~")

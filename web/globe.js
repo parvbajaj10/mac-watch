@@ -2,7 +2,7 @@
 const D = Math.PI / 180;
 export const vec = (lat, lon, r = 1) => [r * Math.cos(lat * D) * Math.sin(lon * D), r * Math.sin(lat * D), r * Math.cos(lat * D) * Math.cos(lon * D)];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const GREEN = [.36, 1, .6], AMBER = [1, .64, .16], RED = [1, .33, .28], WHITE = [1, 1, 1], DIST = 3.6, FOV = 0.62;
+const GREEN = [.36, 1, .6], AMBER = [1, .64, .16], RED = [1, .33, .28], WHITE = [1, 1, 1], DIST = 3.6, FOV = 0.62, POWER = new Map([[GREEN, .22], [AMBER, .75], [RED, 1]]);
 
 const HEAD = `#version 300 es
 precision highp float;
@@ -67,7 +67,7 @@ const ORBIT = [HEAD + `in float t; uniform vec3 uU,uV; out float a; void main(){
 const MESH = [HEAD + `in vec3 p; uniform vec4 uHit[8]; uniform vec4 uCol[8]; out vec3 c; void main(){ vec3 v=uRot*p*1.012; gl_Position=project(v); c=vec3(0);
   float f=smoothstep(0.,.3,dot(uRot*p,normalize(vec3(0,0,uDist)-v)));
   for(int i=0;i<8;i++){ float age=(uTime-uHit[i].w); if(age<0.||age>uCol[i].w) continue; float k=age/uCol[i].w, d=acos(clamp(dot(p,uHit[i].xyz),-1.,1.));
-    c+=uCol[i].rgb*(exp(-d*d*20.)*pow(1.-k,1.6)+exp(-pow((d-k*.62)*13.,2.))*.7*(1.-k)*smoothstep(.62,.1,d)); } c*=f; }`, FRAG + `in vec3 c; void main(){ o=vec4(c*2.1,0.); }`];
+    c+=uCol[i].rgb*(exp(-d*d*20.)*pow(1.-k,1.6)+exp(-pow((d-k*.62)*13.,2.))*.7*(1.-k)*smoothstep(.62,.1,d)); } c*=f; }`, FRAG + `in vec3 c; void main(){ vec3 k=c*2.1; o=vec4(k/max(1.,max(k.r,max(k.g,k.b))*1.1),0.); }`];
 const BEAM = [HEAD + `in vec2 g; uniform vec3 uFrom,uTo; uniform float uA; out float t; out vec3 w; void main(){ vec3 n=normalize(uTo), u=normalize(cross(abs(n.y)>.99?vec3(1,0,0):vec3(0,1,0),n)), q=cross(n,u);
   vec3 r=n*1.004+(u*cos(g.x)+q*sin(g.x))*.085; w=mix(uFrom,r,g.y); t=g.y; gl_Position=project(w); }`, FRAG + `in float t; in vec3 w; uniform float uA,uTime,uDist; uniform vec3 uC; void main(){ vec3 e=vec3(0,0,uDist), d=normalize(w-e); float b=dot(-e,d); vec3 n=e+d*b; if(dot(n,n)<1.&&distance(w,e)>b) discard;
   float s=.55+.45*smoothstep(.35,.65,abs(fract(t*9.-uTime*.9)-.5)*2.); o=vec4(uC*uA*s*(.05+.17*pow(1.-t,1.5)),0.); }`];
@@ -119,7 +119,12 @@ export class Globe {
   }
   // Country colours: above 0 is active, below 0 is blocked or malware. They ease in and out.
   tint(want) { this.want = want; if (this.cc) { this.cc.forEach((c, i) => this.goalTint[i] = want[c] || 0); this.tinting = 1.2; } }
-  hit(p, color, at = this.now(), power = 1) { this.hits.push({ v: vec(p.lat, p.lon), c: color.map(x => x * power), t: at, life: 1.5 }); if (this.hits.length > 8) this.hits.shift(); }
+  // Every signal lights the shield in its own colour where it lands. Amber and red take the place of a green one when all eight are in use, and one place pulses instead of flickering.
+  hit(p, color, at = this.now(), power = 1) {
+    const v = vec(p.lat, p.lon), loud = color === AMBER || color === RED; if (loud && this.hits.some(h => h.kind === color && Math.abs(h.t - at) < 1 && dot(h.v, v) > .999)) return;
+    if (this.hits.length >= 8) { const i = this.hits.findIndex(h => !h.loud); if (i >= 0) this.hits.splice(i, 1); else if (loud) this.hits.shift(); else return; }
+    this.hits.push({ v, c: color.map(x => x * power), t: at, life: loud ? 1.9 : 1.5, kind: color, loud });
+  }
   size() { const r = Math.min(devicePixelRatio || 1, 2), w = this.c.clientWidth, h = this.c.clientHeight; this.w = w; this.h = h; this.dpr = r; this.c.width = Math.round(w * r); this.c.height = Math.round(h * r); }
   // On an upright screen the globe takes the free space between the panels above and below it.
   frame(top, bottom) {
@@ -150,12 +155,12 @@ export class Globe {
     const a = vec(from.lat, from.lon), b = vec(to.lat, to.lon), an = Math.acos(Math.max(-1, Math.min(1, dot(a, b)))); if (an < .004) return;
     if (this.arcs.length >= this.max) this.arcs.shift();
     const t = this.now() + delay; this.arcs.push({ a, b, color, t, life, lift: Math.min(.55, .035 + an * .2), width, bright });
-    this.ripple(to, color, t + life / 1.45, .035 + .02 * width); const loud = color !== GREEN; this.hits.length < 8 || loud ? this.hit(to, color, t + life / 1.45, color === AMBER ? .55 : loud ? 1 : .22) : 0;
+    this.ripple(to, color, t + life / 1.45, .035 + .02 * width); if (color !== GREEN || this.hits.length < 8) this.hit(to, color, t + life / 1.45, POWER.get(color) || 1);
   }
   // Traffic that stays near home has no known landing point, so it is drawn between the app's light and home.
   link(sat, up, { color = GREEN, delay = 0, width = 1, bright = 1 } = {}) {
     if (!sat.v || !this.m || this.arcs.length >= this.max) return; sat.beam = 1.4; sat.glow = color; const m = this.m, p = sat.v, s = [0, 3, 6].map(i => m[i] * p[0] + m[i + 1] * p[1] + m[i + 2] * p[2]), h = vec(this.home.lat, this.home.lon), t = this.now() + delay, life = 2;
-    this.arcs.push({ a: up ? s : h, b: up ? h : s, color, t, life, lift: .05, width, bright }); if (up) this.ripple(this.home, color, t + life / 1.45, .04);
+    this.arcs.push({ a: up ? s : h, b: up ? h : s, color, t, life, lift: .05, width, bright }); if (up) this.ripple(this.home, color, t + life / 1.45, .04); if (color === AMBER || color === RED) this.hit(this.home, color, t + (up ? life / 1.45 : 0), POWER.get(color));
   }
   ripple(p, color, at = this.now(), r = .05) { if (this.rings.length < 380) this.rings.push({ a: vec(p.lat, p.lon), color, t: at, life: 1.3, r }); }
   draw(ms) {
@@ -179,7 +184,7 @@ export class Globe {
     g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE);
     if (this.dots) { P = this.P.DOTS; use(P); g.uniform1f(P.u.uSweep, this.still ? -1 : T % 8 / 8 * 2 * Math.PI); g.uniform1f(P.u.uPx, Math.max(1.6, this.c.height * this.zoom * (this.fit || Math.min(1, asp * 1.1)) * .0040)); g.bindBuffer(g.ARRAY_BUFFER, this.dots); attr(P, "p", 3, 4, 0); attr(P, "s", 1, 4, 3); g.bindBuffer(g.ARRAY_BUFFER, this.tb); if (this.tinting > 0) { this.tinting -= dt; const k = 1 - Math.exp(-dt * 5); for (let i = 0; i < this.dotN; i++) this.tints[i] += (this.goalTint[i] - this.tints[i]) * k; g.bufferData(g.ARRAY_BUFFER, this.tints, g.DYNAMIC_DRAW); } attr(P, "tint", 1, 1, 0); g.drawArrays(g.POINTS, 0, this.dotN); }
     this.hits = this.hits.filter(h => T < h.t + h.life);
-    if (this.hits.some(h => T >= h.t)) { const a = new Float32Array(32).fill(-99), c = new Float32Array(32); this.hits.forEach((h, i) => { a.set([...h.v, h.t], i * 4); c.set([...h.c, h.life], i * 4); });
+    if (this.hits.some(h => T >= h.t)) { const a = new Float32Array(32).fill(-99), c = new Float32Array(32); const loud = this.hits.filter(h => h.loud && T >= h.t); this.hits.forEach((h, i) => { const dim = !h.loud && loud.some(l => dot(l.v, h.v) > .6) ? .25 : 1; a.set([...h.v, h.t], i * 4); c.set([...h.c.map(x => x * dim), h.life], i * 4); });      // green steps back beside amber or red
       P = this.P.MESH; use(P); g.uniform4fv(P.u["uHit[0]"], a); g.uniform4fv(P.u["uCol[0]"], c); g.bindBuffer(g.ARRAY_BUFFER, this.net); attr(P, "p", 3, 3, 0); g.drawArrays(g.LINES, 0, this.netN); }
     // app orbits
     P = this.P.ORBIT; use(P); g.bindBuffer(g.ARRAY_BUFFER, this.orb); attr(P, "t", 1, 1, 0);
