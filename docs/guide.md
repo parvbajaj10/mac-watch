@@ -187,6 +187,8 @@ The copy holds the same data as the [last view](#last-view-while-the-mac-sleeps)
 
 Each of your Tailscale devices is a light on the outer ring. Grey and still means not connected. Tap one to see its own view.
 
+**Each device in its own place.** With the https app, tap the device's own name once on that iPhone or iPad and allow the location. From then on it measures its place each time you open the app, and the home dot moves there when you look at that device. A page cannot do this in the background, so an older place is shown with its time. iOS asks again now and then. If you say no, it stops until you tap the name again. Your Mac keeps only the city, the position to about 1 km and the time, for at most a month. Details, Location, Forget removes it. The last view in iCloud holds it to about 10 km.
+
 **Live iPhone and iPad view.** Once per device: connect it by cable, tap Trust, and in Finder turn on "Show this iPhone when on Wi-Fi". Nothing is installed on it.
 - By cable: apps, places and amounts, from iOS's own packet recorder. Only headers are read; content is never kept.
 - On the same Wi-Fi: apps and amounts, from the data-use lines of the device's log. iOS refuses the recorder without a cable, so places are the ones last seen by cable.

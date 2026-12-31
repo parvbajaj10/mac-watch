@@ -98,6 +98,17 @@ class Geo:
     def __init__(self):
         self.city, self.asn = _Table("city"), _Table("asn")
 
+    def name(self, lat, lon):
+        """The city at a place, from the same list. Its twelve nearest entries vote, the closer the stronger, so one odd entry does not decide."""
+        near = []
+        for i in range(len(self.city.offsets) - 1):
+            v = self.city.value(i)
+            if v[0] != "ZZ" and v[2] and v[3] is not None and abs(v[3] - lat) < .7: near.append((km(lat, lon, v[3], v[4]), v[2].split(" (")[0]))
+        votes = {}
+        for d, n in sorted(near)[:12]:
+            if d < 60: votes[n] = votes.get(n, 0) + 1 / (d + .5)
+        return max(votes, key=votes.get) if votes else ""
+
     def lookup(self, ip):
         a = ipaddress.ip_address(ip)
         if a.version == 6 and a.ipv4_mapped:

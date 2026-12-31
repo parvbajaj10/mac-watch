@@ -167,3 +167,4 @@ a.go{display:inline-block;padding:9px 14px;border-radius:6px;font:600 12px var(-
 #board .flags{border-radius:12px}#board .flags header{align-items:baseline}@media(max-width:699px){#board .flags header{align-items:flex-start;gap:1px}}
 /* the first moment: the bare globe, the name and the state in the corner. Everything else comes in with the data. */
 #live :is(#status,#big,#bigsub,#bigsub2,#whereh,#where,#clock,#card,#using,#appsh,#apps,#log,#who,.btns,#time,.legend){transition:opacity .9s ease .15s}.wait #live :is(#status,#big,#bigsub,#bigsub2,#whereh,#where,#clock,#card,#using,#appsh,#apps,#log,#who,.btns,#time,.legend){opacity:0;pointer-events:none}.wait.still #live #using{opacity:1;pointer-events:auto}@media(prefers-reduced-motion:reduce){#live :is(#status,#big,#bigsub,#bigsub2,#whereh,#where,#clock,#card,#using,#appsh,#apps,#log,#who,.btns,#time,.legend){transition:none}}
+#pane>.acts+:is(.item,details):not(.past,.danger-zone){margin-top:14px}

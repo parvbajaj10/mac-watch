@@ -4079,6 +4079,32 @@ udp4       0      0  *.5353                 *.*                                 
             finally: r.kill(); r.wait(); r.stdout.close()
 
 
+class Places(unittest.TestCase):
+    """Where each of your devices is: only what the device itself said."""
+    def make(self):
+        now = 1_800_000_000; D_ = lambda n, os_, *ips, u=1: dict(DNSName=n + ".x.ts.net.", OS=os_, UserID=u, Online=True, LastSeen="0001-01-01T00:00:00Z", TailscaleIPs=list(ips))
+        s = dict(BackendState="Running", Self=D_("mac", "macOS", "100.1.1.1"), Peer=dict(a=D_("iphone", "iOS", "100.1.1.2", "fd7a::2"), b=D_("ipad", "iOS", "100.1.1.3"), c=D_("other", "iOS", "100.1.1.4", u=2)))
+        e, c = engine(now); e.geo = types.SimpleNamespace(name=lambda a, b: self.asked.append((a, b)) or ("York" if b > 2.2 else "Leeds")); self.asked = []; e.devices = D.Devices(e, lambda: types.SimpleNamespace(returncode=0, stdout=json.dumps(s))); return e, c, e.devices
+    AT = dict(lat=53.49512, lon=2.08934, off=12.5)
+    def test_each_device_its_own(self):
+        e, c, d = self.make(); self.assertEqual([d.who(x) for x in ("100.1.1.2", "fd7a::2", "100.1.1.3", "100.1.1.1", "100.1.1.4", "", "8.8.8.8")], ["phone", "phone", "iPad", None, None, None, None])
+        self.assertEqual(d.place("fd7a::2", self.AT), dict(ok=True, label="Leeds")); d.place("100.1.1.3", dict(lat=53.57, lon=2.326, off=30)); P = {x["name"]: x.get("place") for x in d.placed()}
+        self.assertEqual(P, dict(Mac=None, phone=dict(lat=53.5, lon=2.09, label="Leeds", at=c[0]), iPad=dict(lat=53.57, lon=2.33, label="York", at=c[0]))); self.assertEqual(d.view(), [dict(name=n, on=True) for n in ("Mac", "phone", "iPad")])          # the list itself stays as it was
+        self.assertNotIn("53.495", json.dumps(e.s.get("places")))          # never kept more exactly than about a kilometre
+        for ip in ("100.1.1.1", "100.1.1.4", ""): self.assertIsNone(d.place(ip, self.AT))
+    def test_nonsense(self):
+        e, c, d = self.make()
+        for k, v in (("lat", 91), ("lat", None), ("lat", "28"), ("lat", True), ("lon", 181), ("lon", float("nan")), ("lon", float("inf")), ("off", -1), ("off", 20_001), ("off", None)): self.assertIsNone(d.place("100.1.1.2", {**self.AT, k: v}), (k, v))
+        self.assertIsNone(d.place("100.1.1.2", {})); self.assertIsNone(e.s.get("places"))
+    def test_newest_best_and_gone(self):
+        e, c, d = self.make(); put = lambda **k: d.place("100.1.1.2", {**self.AT, **k}); seen = lambda: d.placed()[1].get("place"); put(); c[0] += 60; put(lon=2.4, off=5000); self.assertEqual(seen()["label"], "Leeds")          # a rough guess a minute later
+        put(lon=2.4, off=40); self.assertEqual((seen()["label"], seen()["at"]), ("York", c[0])); c[0] += 700; put(off=5000); self.assertEqual(seen()["label"], "Leeds"); n = len(self.asked); put(); self.assertEqual(len(self.asked), n)          # same spot, no second search
+        c[0] += 31 * 86400; self.assertIsNone(seen()); put(); self.assertTrue(seen()); d.place("100.1.1.2", dict(forget=True)); self.assertIsNone(seen()); self.assertEqual(e.s.get("places"), {})
+    def test_name_from_the_list(self):
+        rows = [["GB", "England", "Leeds (City Centre)", 53.495, 2.089], ["GB", "England", "Morley", 53.4951, 2.0891], ["GB", "England", "Leeds (Holbeck)", 53.497, 2.091], ["GB", "England", "Leeds", 53.49, 2.08], ["ZZ", "", "", None, None], ["US", "", "Far", 53.495, -80.0]]
+        g = G.Geo.__new__(G.Geo); g.city = types.SimpleNamespace(offsets=range(len(rows) + 1), value=lambda i: rows[i]); self.assertEqual((g.name(53.495, 2.089), g.name(0, 0)), ("Leeds", ""))
+
+
 class Door(unittest.TestCase):
     caller, inside, cookie = "", V.phone_path("k" * 40), "mac_watch=" + V.sign("k" * 40, "browser")
     @classmethod
@@ -4105,6 +4131,15 @@ class Door(unittest.TestCase):
         have, V.os = V.os, types.SimpleNamespace(path=types.SimpleNamespace(exists=lambda p: p == "/Applications/LuLu.app"))
         try: self.assertEqual(V.wall(), "LuLu"); V.os.path.exists = lambda p: True; self.assertEqual(V.wall(), "Little Snitch"); V.os.path.exists = lambda p: False; self.assertEqual(V.wall(), "")
         finally: V.os = have
+    def test_only_a_device_says_where_it_is(self):
+        """Not this Mac's page, and nobody who only claims an address."""
+        ok = dict(X_Mac_Watch="1", Origin="http://127.0.0.1:18787"); b = dict(lat=1.5, lon=2.5, off=10); self.assertEqual(self.ask("/api/where", b, **ok), 400); self.assertEqual(self.ask("/api/where", b, **dict(ok, X_Forwarded_For="100.1.1.2")), 400); self.assertEqual(self.ask("/api/where", b), 403)
+        self.e.s.set("phone", dict(host="mac.tail1.ts.net", user="me@x", https=True)); had = self.e.devices; self.e.devices = Places.make(self)[2]; self.e.devices.e = self.e; geo, self.e.geo = self.e.geo, types.SimpleNamespace(name=lambda a, b: "Leeds")
+        try:
+            t = dict(Host="mac.tail1.ts.net", X_Forwarded_Proto="https", X_Forwarded_For="100.1.1.2", Tailscale_User_Login="me@x", Cookie=""); say = dict(t, X_Mac_Watch="1", Origin="https://mac.tail1.ts.net")
+            self.assertEqual(self.ask(self.inside + "/api/where", b, **say), 200); self.assertEqual(self.e.s.get("places")["phone"]["label"], "Leeds"); self.assertEqual(self.ask(self.inside + "/api/where", dict(b, lat=99), **say), 400); self.assertEqual(self.ask(self.inside + "/api/where", b, **dict(say, Tailscale_User_Login="you@x")), 403); self.assertEqual(self.ask(self.inside + "/api/where", b, **dict(say, X_Forwarded_For="100.1.1.4")), 400)
+            with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18787" + self.inside + "/api/state", headers={k.replace("_", "-"): v for k, v in t.items()}), timeout=5) as r: S = json.load(r); self.assertEqual((S["me"], S["devices"][1]["place"]["label"]), ("phone", "Leeds"))
+        finally: self.e.devices, self.e.geo = had, geo; self.e.s.set("phone", None); self.e.s.set("places", None)
     def test_large_replies_are_compressed_when_asked(self):
         import gzip
         def got(path, **h):

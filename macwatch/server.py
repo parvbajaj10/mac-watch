@@ -283,7 +283,7 @@ def state(e):
                 open=s.q("SELECT COUNT(*) n, COALESCE(SUM(level='danger'),0) bad FROM findings WHERE status='open'")[0],
                 log=log(s),
                 using=s.q("SELECT kind, app, detail FROM uses WHERE end IS NULL AND kind<>'location' ORDER BY kind='remote' DESC, start DESC LIMIT 4"),
-                amber=alerted(e), flags=len(e.agents.fresh()) if getattr(e, "agents", None) else 0, alerts=getattr(e, "alerts", None), health=health(e, now), devices=e.devices.view(),
+                amber=alerted(e), flags=len(e.agents.fresh()) if getattr(e, "agents", None) else 0, alerts=getattr(e, "alerts", None), health=health(e, now), devices=e.devices.placed() if hasattr(e.devices, "placed") else e.devices.view(),
                 live=now - e.last.get("sample", 0) < 15, snitch=now - e.snitch_at < 60)
 
 
@@ -473,6 +473,8 @@ def serve(e, hub, port, key=None, who=caller, sock=None):
             if getattr(self, "welcome", False): self.welcome = False; self.send_header("Set-Cookie", keep)
             self.end_headers(); self.wfile.write(body)
 
+        def caller_ip(self): return (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()[:45]          # Tailscale fills this in
+
         def unlocked(self):
             """Your phone comes in through Tailscale's private path. A browser of yours on this Mac is let in and remembered. Other programs, accounts and websites are not."""
             if self.phone: return True
@@ -508,7 +510,7 @@ def serve(e, hub, port, key=None, who=caller, sock=None):
                 self.send_header("Cache-Control", "no-store"); self.send_header("Referrer-Policy", "no-referrer"); self.send_header("Content-Length", "0"); return self.end_headers()
             if getattr(e, "off", None): return self.shut(u.path)
             if u.path in FILES:
-                if u.path == "/app.js" and self.phone: e.s.set("pages", {**(e.s.get("pages") or {}), (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()[:45]: edition()})      # which version each of your devices has
+                if u.path == "/app.js" and self.phone: e.s.set("pages", {**(e.s.get("pages") or {}), self.caller_ip(): edition()})      # which version each of your devices has
                 fn, kind = FILES[u.path]
                 with open(os.path.join(WEB, fn), "rb") as f:
                     return self.send(200, f.read(), kind)
@@ -517,6 +519,7 @@ def serve(e, hub, port, key=None, who=caller, sock=None):
             if u.path == "/api/live":
                 return self.live()
             r = api(e, u.path, parse_qs(u.query))
+            if r and self.phone and u.path == "/api/state": r = dict(r, me=e.devices.who(self.caller_ip()))          # so a device knows which one it is
             self.send(404, {"error": "not found"}) if r is None else self.send(200, r)
 
         def shut(self, path):
@@ -579,6 +582,9 @@ def serve(e, hub, port, key=None, who=caller, sock=None):
                     if b["on"] == bool(getattr(e, "off", None)): power.later("on" if b["on"] else "off", port)
                     return self.send(200, {"ok": True})
                 if getattr(e, "off", None): return self.send(503, {"error": "switched off"})
+                if self.path == "/api/where":      # only a device itself can say where it is
+                    got = e.devices.place(self.caller_ip(), b) if self.phone else None
+                    return self.send(200, got) if got else self.send(400, {"error": "bad request"})
                 if self.path == "/api/explain":
                     w = subject(e, b.get("app", ""), b.get("org", ""), b.get("finding", ""))
                     return self.send(200, explain.ask(e, *w)) if w else self.send(400, {"error": "bad request"})

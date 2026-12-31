@@ -107,6 +107,8 @@ class LastView:
         e = self.e; on = lambda n: getattr(e, n, None) is not None; ask = lambda path, query="": api(e, path, parse_qs(query)); enc = lambda s: quote(s, safe="!~*'()"); out = {}
         state = ask("/api/state"); home = state.get("home"); quiet = "Open the live page to see it"
         if home: state["home"] = dict(home, lat=round(home["lat"], 1), lon=round(home["lon"], 1))
+        for d in state["devices"]:
+            if d.get("place"): d["place"] = dict(d["place"], lat=round(d["place"]["lat"], 1), lon=round(d["place"]["lon"], 1))
         for a in state["amber"]:
             if a["app"] == "claude": a["why"] = quiet
         out["/api/state"] = state; found = out["/api/findings"] = ask("/api/findings")

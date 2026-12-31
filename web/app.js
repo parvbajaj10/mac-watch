@@ -65,10 +65,26 @@ let unseen; document.addEventListener("visibilitychange", () => { clearTimeout(u
 // ---- one device at a time ----
 let focus = null, R = null, only = null, A = null, T = null, stage = false;      // only: the app that is open. stage: the tree stands where the globe was
 const count = n => n.toLocaleString("en-GB"), dayOf = t => new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+// ---- where each device is ----
+// The home dot belongs to the device you look at. One that never said where it is stands with this Mac.
+const placeOf = n => { const d = n && S.devices.find(d => d.name === n), p = d && d.place; return p ? { ...p, label: S.now - p.at > 1800 ? `${p.label}, ${when(p.at)}` : p.label } : S.home; };
+const shares = on => { try { if (on == null) return localStorage.getItem("place") === "on"; on ? localStorage.setItem("place", "on") : localStorage.removeItem("place"); } catch { } }, own = () => !LAST && !here && isSecureContext && navigator.geolocation && S && S.me || null;
+// The device keeps measuring until it knows its place to 20 metres, at most six seconds after the first answer, and sends the best one.
+const measured = () => new Promise((yes, no) => {
+  let best = null, end = setTimeout(() => stop_(), 60000); const stop_ = () => { clearTimeout(end); navigator.geolocation.clearWatch(id); best ? yes(best) : no(new Error("no place")); };
+  const id = navigator.geolocation.watchPosition(({ coords: c }) => { if (!best) { clearTimeout(end); end = setTimeout(stop_, 6000); } if (!best || c.accuracy < best.off) best = { lat: c.latitude, lon: c.longitude, off: Math.min(c.accuracy, 1e6) }; if (best.off <= 20) stop_(); }, x => { if (x.code === 1) { best = null; stop_(); shares(false); } }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+});
+// Asked for the first time when you tap this device's own name. After that each time the app is opened, and every ten minutes while you look.
+async function locate(tapped) {
+  if (!own() || locate.busy || document.hidden || !tapped && (!shares() || performance.now() - (locate.at ?? -1e9) < 600000)) return; locate.busy = true; locate.at = performance.now();
+  try { if (tapped) shares(true); await post("/api/where", await measured()); await refresh(); } catch { } finally { locate.busy = false; }
+}
+setInterval(locate, 60000); document.addEventListener("visibilitychange", () => setTimeout(locate, 1500));
 async function look(name) {      // null is this Mac
   leave(); if (replay) stop(); focus = name; R = null; only = A = null; $("live").classList.remove("app"); if (name && stage) setStage(false); $("log").scrollTop = 0; places.clear(); globe.arcs = []; globe.sats = []; $("live").classList.toggle("device", !!name);
   $("name").textContent = name ? `Your ${name}` : "Mac Watcher"; say("Replay the day"); $("open").textContent = name ? "Details" : "Open board";
   $("appsh").textContent = name ? "Busiest apps, today" : "Busiest apps, 15 minutes";  name ? pill("Connecting", "off") : home();
+  if (name && name === own()) locate(true);
   await refresh(); if (name) await follow();
 }
 // The Mac reads the device only while this keeps asking.
@@ -303,7 +319,7 @@ async function refresh() {
   if (LAST && LAST.tone) S.devices.forEach(d => d.on = false);          // what was connected then is not known now
   const had = new Map(globe.crew.map(d => [d.name, d])); globe.crew = S.devices.map((d, i) => Object.assign(had.get(d.name) || (globe.crew[i] && !globe.crew[i].name ? globe.crew[i] : {}), d));
   if (phone.matches) put($("who"), ...S.devices.map((d, i) => { const b = btn(d.name === "phone" ? "Phone" : d.name, () => { const n = i ? d.name : null; if (n !== focus || only) look(n); }, d.on ? "on" : ""); b.setAttribute("aria-pressed", !only && (i ? d.name : null) === focus); return b; }));
-  globe.home = S.home; marks(); const act = Object.fromEntries(S.active.filter(a => lets(a.bad ? "r" : "g")).map(a => [a.cc, a.bad ? -1 : .75])); if (JSON.stringify(act) !== refresh.act) { refresh.act = JSON.stringify(act); globe.tint(act); } if (!refresh.done) { refresh.done = 1; globe.arrive(S.home); document.documentElement.classList.remove("wait"); }
+  globe.home = placeOf(focus); if (refresh.done && refresh.at !== focus) globe.visit(globe.home); refresh.at = focus; marks(); const act = Object.fromEntries(S.active.filter(a => lets(a.bad ? "r" : "g")).map(a => [a.cc, a.bad ? -1 : .75])); if (JSON.stringify(act) !== refresh.act) { refresh.act = JSON.stringify(act); globe.tint(act); } if (!refresh.done) { refresh.done = 1; globe.arrive(S.home); document.documentElement.classList.remove("wait"); setTimeout(locate, 2500); }
   if (focus) return; if (only) return openApp.draw(); if (stage) grow();
   const learning = S.now < S.learn_until, left = Math.ceil((S.learn_until - S.now) / 3600);
   $("status").textContent = LAST ? "The last view of your Mac" : !S.live ? "No traffic data arriving" : S.health.length ? "Watching, but not everything" : learning ? `Watching. Learning what is normal for ${left} more h` : "Watching"; $("status").className = LAST ? "dim" : S.live && !S.health.length ? "ok" : "warn";
@@ -459,6 +475,8 @@ const views = {
     const fold = (n, c, rows) => { const d = el("details"), s = el("summary"), t = el("table"); s.append(el("b", "", n), el("span", "", c)); rows.forEach(r => { const x = t.insertRow(); r.forEach(v => x.insertCell().textContent = v); }); d.append(s, t); return d; };
     const N = D.dns, times = n => `${count(n)} time${n === 1 ? "" : "s"}`; const out = [el("h2", "", `Your ${focus}`), el("p", "", m === "cable" ? "By cable: apps, places and amounts." : m === "mac" ? "Through this Mac: sites, places and amounts." : m === "wifi" ? "Over Wi-Fi: apps and amounts." : N ? "Sites day and night. Amounts while this view is open." : "Recorded while this view is open.")];
     const how = el("div", "acts"); if (!m) how.append(btn("How to connect it", () => setup(focus))); if (m !== "mac") how.append(btn("Watch it away from home", () => anywhere(focus))); if (how.firstChild) out.push(how);
+    const at_ = S.devices.find(d => d.name === focus)?.place, self = own() === focus;
+    out.push(row_("Location", at_ ? `${at_.label}, ${when(at_.at)}` : self ? "Not shared" : `Open this app on the ${focus === "phone" ? "iPhone" : focus} and tap its name`, self ? [at_ ? btn("Forget", async () => { shares(false); await post("/api/where", { forget: true }); await refresh(); pane("device"); }) : btn("Share", async () => { await locate(true); pane("device"); })] : []));
     if (N) {
       const line = (x, t) => [x.site + bad(x), x.app ? sure(x.app) + "?" : "", times(x.n), t(x.last)];
       out.push(el("h3", "", "Sites it looked up"), ...N.trouble.map(t => el("p", "warn", t + ".")), el("p", N.why && !N.trouble.length || N.daily * 30 > N.free ? "warn" : "", (N.why && !N.trouble.length ? LOG_WHY[N.why] + ". " : "") + `${count(N.used)} of ${count(N.free)} free lookups this month` + (N.used > N.free ? ". Paused until next month" : "")));

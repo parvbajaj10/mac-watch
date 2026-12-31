@@ -1,5 +1,5 @@
 """Which of your own devices are connected through Tailscale right now."""
-import json, os, shutil, socket, ssl, subprocess, threading, time
+import json, math, os, shutil, socket, ssl, subprocess, threading, time
 from datetime import datetime, timezone
 
 APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -35,8 +35,8 @@ def kind(p):
     return {"iOS": "iPad" if "ipad" in name else "phone", "macOS": "Mac", "android": "phone", "tvOS": "Apple TV"}.get(p.get("OS"), name or "device")
 
 
-def parse(s, now):
-    """[{name, on}], this Mac first. Only your own devices, and none that has been gone for a month."""
+def parse(s, now, ips=None):
+    """[{name, on}], this Mac first. Only your own devices, and none that has been gone for a month. ips: filled with whose address is whose."""
     me, up, out = s["Self"], s.get("BackendState") == "Running", []
     for p in [me, *(s.get("Peer") or {}).values()]:
         if p.get("UserID") != me.get("UserID"): continue
@@ -48,6 +48,7 @@ def parse(s, now):
         name, n = kind(p), 2
         while name in [d["name"] for d in out]: name = f"{kind(p)} {n}"; n += 1
         out.append(dict(name=name, on=on))
+        if ips is not None: ips.update({a: name for a in p.get("TailscaleIPs") or []})
     return out[:6]
 
 
@@ -65,7 +66,7 @@ class Devices:
     """Asked only while somebody is looking at the page, at most every 12 seconds."""
     def __init__(self, engine, ask=lambda: tailscale("status", "--json")):
         self.e, self.ask, self.at, self.now, self.lock = engine, ask, 0, [dict(d, on=False) for d in engine.s.get("devices") or []] or [dict(name="Mac", on=True)], threading.Lock()
-        self.seen, self.job = {}, None
+        self.seen, self.job, self.ips = {}, None, {}
 
     def view(self, wait=1.5):
         """What is known now. A slow answer from Tailscale must not hold up the page: it shows at the next look."""
@@ -74,6 +75,27 @@ class Devices:
             if due: self.at = time.time(); self.job = threading.Thread(target=self.fetch, daemon=True); self.job.start()
         if due: self.job.join(wait)
         return self.now
+
+    def who(self, ip):
+        """Which of your other devices asks. None for this Mac and for an address Tailscale does not name."""
+        if ip not in self.ips: self.view()
+        n = self.ips.get(ip); return n if n and n != self.now[0]["name"] else None
+
+    def place(self, ip, b):
+        """A device says where it is. Kept: the city, the position to about a kilometre, and when. Only the newest, for a month."""
+        n, P = self.who(ip), dict(self.e.s.get("places") or {})
+        if not n: return None
+        if b.get("forget") is True: P.pop(n, None); self.e.s.set("places", P); return dict(ok=True)
+        lat, lon, off = (b.get(k) for k in ("lat", "lon", "off"))
+        if not all(type(x) in (int, float) and math.isfinite(x) for x in (lat, lon, off)) or not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= off <= 20_000): return None
+        now, had, lat, lon = int(self.e.now()), P.get(n), round(lat, 2), round(lon, 2)
+        if had and now - had["at"] < 600 and off > 3 * max(had["off"], 300): return dict(ok=True)          # a rough guess does not replace a good answer from just now
+        label = had["label"] if had and (had["lat"], had["lon"]) == (lat, lon) else self.e.geo.name(lat, lon)
+        P[n] = dict(lat=lat, lon=lon, off=int(off), label=label or "Here", at=now); self.e.s.set("places", P); return dict(ok=True, label=P[n]["label"])
+
+    def placed(self):
+        """The devices, each with its last known place."""
+        P, now = self.e.s.get("places") or {}, self.e.now(); return [dict(d, place={k: P[d["name"]][k] for k in ("lat", "lon", "label", "at")}) if i and d["name"] in P and now - P[d["name"]]["at"] < 30 * 86400 else d for i, d in enumerate(self.view())]
 
     @staticmethod
     def certificate(way, look=None):
@@ -106,8 +128,10 @@ class Devices:
     def fetch(self):
         r = self.ask()
         if r is not None:
-            try: got = parse(json.loads(r.stdout), time.time()) if r.returncode == 0 else []
+            ips = {}
+            try: got = parse(json.loads(r.stdout), time.time(), ips) if r.returncode == 0 else []
             except (ValueError, KeyError, TypeError, AttributeError): got = []
+            if got: self.ips = ips
             known = self.e.s.get("devices") or [dict(name="Mac", on=False)]
             if any(d["on"] for d in got):
                 if [d["name"] for d in got] != [d["name"] for d in known]: self.e.s.set("devices", got)

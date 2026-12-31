@@ -179,6 +179,8 @@ export class Globe {
     if (!this.bare) { this.lon = p.lon - 35; this.lat = 12; this.face(p); return; } this.bare = false; if (this.still) { this.wake = 1; this.lon = p.lon; this.lat = Math.max(-40, Math.min(40, p.lat * .7)); return; }
     let d = ((p.lon - this.lon) % 360 + 360) % 360; this.swing = { t: this.now(), life: .8 + d / 450, lon: this.lon, d, lat: this.lat, to: Math.max(-40, Math.min(40, p.lat * .7)), p };      // always on in the way it was turning
   }
+  // To another device's place: the globe turns there and the place answers with a ring.
+  visit(p) { this.swing = null; this.face(p); if (this.still) return; const at = this.now() + .6; this.ripple(p, WHITE, at, .11); this.ripple(p, GREEN, at + .28, .17); }
   face(p) { this.goal = { lat: Math.max(-40, Math.min(40, p.lat * .7)), lon: p.lon }; this.vx = this.vy = 0; }
   streak(from, to, { color = GREEN, life = 2.6, delay = 0, width = 1, bright = 1 } = {}) {
     const a = vec(from.lat, from.lon), b = vec(to.lat, to.lon), an = Math.acos(Math.max(-1, Math.min(1, dot(a, b)))); if (an < .004) return;
